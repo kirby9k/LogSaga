@@ -476,6 +476,10 @@ def _update_sync_state(
 
     if success:
         state.last_success_at = poll_at
+        # Clear error state on recovery so counts reflect current health, not history.
+        state.last_error = None
+        state.last_error_at = None
+        state.error_count = 0
     else:
         state.last_error = error
         state.last_error_at = poll_at
