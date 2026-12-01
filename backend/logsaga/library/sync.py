@@ -27,6 +27,9 @@ from typing import Optional
 import structlog
 
 from logsaga.kodi.db import (
+    LibraryEpisode,
+    LibraryMovie,
+    LibraryShow,
     fetch_library_episodes,
     fetch_library_movies,
     fetch_library_shows,
@@ -86,9 +89,8 @@ def _derive_state(play_count: Optional[int], existing_state: Optional[str]) -> s
     return KodiState.unwatched.value
 
 
-def _sync_shows(kodi_conn, db, result: SyncResult) -> None:
+def _sync_shows(shows: list[LibraryShow], db, result: SyncResult) -> None:
     """Upsert all TV shows from Kodi into kodi_show."""
-    shows = fetch_library_shows(kodi_conn)
     logger.debug("library_sync_shows_fetched", count=len(shows))
 
     all_rows = db.query(KodiShow).all()
@@ -206,9 +208,8 @@ def _sync_shows(kodi_conn, db, result: SyncResult) -> None:
         result.shows_removed += 1
 
 
-def _sync_movies(kodi_conn, db, result: SyncResult) -> None:
+def _sync_movies(movies: list[LibraryMovie], db, result: SyncResult) -> None:
     """Upsert all movies from Kodi into media_item."""
-    movies = fetch_library_movies(kodi_conn)
     logger.debug("library_sync_movies_fetched", count=len(movies))
 
     all_movies = db.query(MediaItem).filter(
@@ -349,14 +350,13 @@ def _sync_movies(kodi_conn, db, result: SyncResult) -> None:
 
 
 def _sync_episodes(
-    kodi_conn, db, result: SyncResult, show_id_map: dict[int, int]
+    episodes: list[LibraryEpisode], db, result: SyncResult, show_id_map: dict[int, int]
 ) -> None:
     """
     Upsert all episodes from Kodi into media_item and set show_id FK.
 
     show_id_map: {kodi_idShow: kodi_show.id}
     """
-    episodes = fetch_library_episodes(kodi_conn)
     logger.debug("library_sync_episodes_fetched", count=len(episodes))
 
     all_eps = db.query(MediaItem).filter(
@@ -562,8 +562,18 @@ def sync_library(kodi_conn, db, settings=None) -> SyncResult:
     """
     result = SyncResult()
 
+    # Pre-fetch ALL data from Kodi before acquiring any SQLite write lock.
+    # Previously the fetch calls were interleaved with db.flush() calls, which
+    # meant the SQLite write lock was held across network I/O to MariaDB.  On a
+    # slow or momentarily unresponsive MariaDB the lock could be held for well
+    # over 30 s, causing the concurrent poll-cycle to fail with "database is
+    # locked" when it tried to update sync_state.
+    shows_data = fetch_library_shows(kodi_conn)
+    movies_data = fetch_library_movies(kodi_conn)
+    episodes_data = fetch_library_episodes(kodi_conn)
+
     # 1. Sync shows first (episodes need show IDs)
-    _sync_shows(kodi_conn, db, result)
+    _sync_shows(shows_data, db, result)
     db.flush()
 
     # Build kodi_idShow → kodi_show.id map for FK resolution
@@ -574,11 +584,11 @@ def sync_library(kodi_conn, db, settings=None) -> SyncResult:
     }
 
     # 2. Sync movies
-    _sync_movies(kodi_conn, db, result)
+    _sync_movies(movies_data, db, result)
     db.flush()
 
     # 3. Sync episodes (uses show_id_map)
-    _sync_episodes(kodi_conn, db, result, show_id_map)
+    _sync_episodes(episodes_data, db, result, show_id_map)
     db.flush()
 
     # 4. Update show states from episode states

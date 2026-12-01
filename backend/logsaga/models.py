@@ -41,7 +41,7 @@ def _set_sqlite_pragmas(dbapi_conn, _connection_record) -> None:
     cursor = dbapi_conn.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.execute("PRAGMA busy_timeout=30000")  # wait up to 30s for write lock
+    cursor.execute("PRAGMA busy_timeout=120000")  # wait up to 120s for write lock
     cursor.close()
 
 
