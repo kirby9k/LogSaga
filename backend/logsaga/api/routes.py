@@ -259,6 +259,7 @@ async def _force_refresh_cast_for_show_bg(app, show_id: int) -> None:
                         tmdb = TMDBClient(cfg.tmdb_api_key, db)
                         ep_credits = await tmdb.episode_credits(tmdb_id, season, episode)
                         _insert_episode_cast(ep_credits, db, media_item_id=item_id)
+                        db.commit()
                         return True
                     except Exception as exc:
                         db.rollback()
@@ -332,6 +333,7 @@ async def _force_refresh_cast_for_episode_bg(app, item_id: int) -> None:
             tmdb = TMDBClient(cfg.tmdb_api_key, db)
             ep_credits = await tmdb.episode_credits(tmdb_id, season, episode)
             _insert_episode_cast(ep_credits, db, media_item_id=item_id)
+            db.commit()
 
     except Exception as exc:
         log.warning(
