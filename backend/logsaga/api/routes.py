@@ -287,17 +287,23 @@ async def _force_refresh_cast_for_show_bg(app, show_id: int) -> None:
 async def _force_refresh_cast_for_episode_bg(app, item_id: int) -> None:
     """Background: force-refresh TMDB per-episode credits for one episode.
 
-    Invalidates the tmdb_cache entry for the episode's credits, deletes
-    existing ItemCast rows for this episode's media_item_id, then re-fetches
-    and re-populates. Uses the parent show's tmdb_id when the episode row
-    has no own tmdb_id (normal for episodes).
+    Invalidates the tmdb_cache entry for the episode's credits, then
+    re-fetches from TMDB and atomically replaces the ItemCast rows for
+    this episode's media_item_id. The delete and insert happen in a single
+    transaction (after the cache write commits) so there is no window where
+    the episode has zero cast rows. Uses the parent show's tmdb_id when the
+    episode row has no own tmdb_id (normal for episodes).
     """
+    from datetime import datetime as _dt
+
+    from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
     from sqlalchemy.orm import sessionmaker as _sm
 
-    from logsaga.api.cast import _insert_episode_cast
+    from logsaga.api.cast import _CAST_STORE_LIMIT
     from logsaga.models import ItemCast as _ItemCast
     from logsaga.models import KodiShow as _KodiShow
     from logsaga.models import MediaItem as _MediaItem
+    from logsaga.models import Person as _Person
     from logsaga.tmdb.client import TMDBClient
 
     cfg = app.state.settings
@@ -308,6 +314,7 @@ async def _force_refresh_cast_for_episode_bg(app, item_id: int) -> None:
 
     try:
         with SessionLocal() as db:
+            # --- Resolve item and TMDB identifiers ---
             item = db.get(_MediaItem, item_id)
             if item is None or item.season is None or item.episode is None:
                 return
@@ -318,22 +325,67 @@ async def _force_refresh_cast_for_episode_bg(app, item_id: int) -> None:
                 if parent:
                     ep_tmdb_id = parent.tmdb_id
             if not ep_tmdb_id:
+                log.warning("force_refresh_cast_ep: no tmdb_id for item_id=%d", item_id)
                 return
 
             tmdb_id = int(ep_tmdb_id)
             season, episode = item.season, item.episode
 
+            # --- Invalidate stale cache + fetch fresh credits ---
+            # Both invalidate() and episode_credits() call self._db.commit()
+            # internally, committing the cache transaction before we start the
+            # item_cast write transaction below.
             tmdb = TMDBClient(cfg.tmdb_api_key, db)
             tmdb.invalidate(f"tv:{tmdb_id}:ep:{season}:{episode}:credits")
-
-            db.query(_ItemCast).filter(_ItemCast.media_item_id == item_id).delete()
-            db.commit()
-
-        with SessionLocal() as db:
-            tmdb = TMDBClient(cfg.tmdb_api_key, db)
             ep_credits = await tmdb.episode_credits(tmdb_id, season, episode)
-            _insert_episode_cast(ep_credits, db, media_item_id=item_id)
+
+            combined = ep_credits.get("cast", []) + ep_credits.get("guest_stars", [])
+            log.info(
+                "force_refresh_cast_ep: item_id=%d s%02de%02d "
+                "cast=%d guest_stars=%d total=%d",
+                item_id, season, episode,
+                len(ep_credits.get("cast", [])),
+                len(ep_credits.get("guest_stars", [])),
+                len(combined),
+            )
+
+            # --- Atomic write: delete stale rows + insert fresh rows ---
+            # Executed as one transaction so concurrent GETs always see either
+            # the old rows or the new rows, never an empty window.
+            deleted = db.query(_ItemCast).filter(
+                _ItemCast.media_item_id == item_id
+            ).delete()
+
+            inserted = 0
+            for order, p in enumerate(combined[:_CAST_STORE_LIMIT]):
+                pid = p.get("id")
+                if not pid:
+                    continue
+                db.execute(
+                    _sqlite_insert(_Person.__table__).values(
+                        tmdb_person_id=pid,
+                        name=p.get("name", ""),
+                        profile_path=p.get("profile_path"),
+                        created_at=_dt.utcnow(),
+                    ).on_conflict_do_nothing(index_elements=["tmdb_person_id"])
+                )
+                r = db.execute(
+                    _sqlite_insert(_ItemCast.__table__).values(
+                        person_id=pid,
+                        media_item_id=item_id,
+                        show_id=None,
+                        character=p.get("character"),
+                        credit_order=order,
+                    ).on_conflict_do_nothing()
+                )
+                inserted += r.rowcount
+
             db.commit()
+            log.info(
+                "force_refresh_cast_ep: committed item_id=%d "
+                "deleted=%d inserted=%d",
+                item_id, deleted, inserted,
+            )
 
     except Exception as exc:
         log.warning(
@@ -1361,8 +1413,6 @@ async def recover_item_artwork(
 
     Returns the updated artwork list for the item.
     """
-    from datetime import timedelta
-
     item = db.get(MediaItem, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
