@@ -512,6 +512,132 @@ class TestUpsertMediaItemFields:
 
 
 # ---------------------------------------------------------------------------
+# _upsert_media_item — Kodi rematch / removed-item regression tests
+# ---------------------------------------------------------------------------
+class TestUpsertRematch:
+    """
+    When Kodi rematches a TV show (e.g. Dig 2015 → Dig 2026), the library sync
+    creates new media_item rows for the new show but keeps the old (now-removed)
+    rows in place — both pointing at the same kodi_file_id values.
+
+    _upsert_media_item must NOT return a removed item from the fast path, and
+    must NOT link a new episode to a removed KodiShow via title matching.
+    """
+
+    def _make_identity(self, **kwargs):
+        from logsaga.kodi.db import MediaIdentity
+
+        defaults = dict(
+            media_type="episode",
+            media_id=99,
+            title="Pilot",
+            show_title="Dig",
+            season=1,
+            episode=1,
+            runtime_s=2700,
+            release_date="2026-03-01",
+            imdb_id=None,
+            tmdb_id="tmdb_new_ep",
+            tvdb_id=None,
+            plot=None,
+            genres=None,
+            director=None,
+            video_codec=None,
+            video_width=None,
+            video_height=None,
+            hdr_type=None,
+            audio_codec=None,
+            audio_channels=None,
+        )
+        defaults.update(kwargs)
+        return MediaIdentity(**defaults)
+
+    def _episode(self, db, file_id, kodi_state, show_id, tmdb_id=None):
+        from datetime import datetime
+
+        item = MediaItem(
+            media_type=MediaType.episode,
+            title="Pilot",
+            show_title="Dig",
+            season=1,
+            episode=1,
+            kodi_file_id=file_id,
+            kodi_media_id=file_id * 10,
+            kodi_state=kodi_state,
+            show_id=show_id,
+            tmdb_id=tmdb_id,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        db.add(item)
+        db.flush()
+        return item
+
+    def _show(self, db, title, year, kodi_state, kodi_idShow):
+        from datetime import datetime
+
+        from logsaga.models import KodiShow
+
+        show = KodiShow(
+            kodi_idShow=kodi_idShow,
+            title=title,
+            year=year,
+            kodi_state=kodi_state,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        db.add(show)
+        db.flush()
+        return show
+
+    def test_fast_path_skips_removed_item(self, db_session):
+        """
+        If a file has two media_items (old=removed, new=active), the fast path
+        must return the active one — not the removed one.
+        """
+        from logsaga.observe.poller import _upsert_media_item
+
+        old_show = self._show(db_session, "Dig", 2015, KodiState.removed, kodi_idShow=1)
+        new_show = self._show(db_session, "Dig", 2026, KodiState.unwatched, kodi_idShow=2)
+
+        FILE_ID = 500
+        old_item = self._episode(db_session, FILE_ID, KodiState.removed, old_show.id)
+        new_item = self._episode(db_session, FILE_ID, KodiState.unwatched, new_show.id)
+
+        mock_conn = MagicMock()
+        # identify_file should not be called — the fast path finds new_item directly
+        with patch("logsaga.observe.poller.identify_file") as mock_identify:
+            result = _upsert_media_item(db_session, FILE_ID, mock_conn)
+            mock_identify.assert_not_called()
+
+        assert result is not None
+        assert result.id == new_item.id
+        assert result.show_id == new_show.id
+
+    def test_title_match_skips_removed_show(self, db_session):
+        """
+        When creating a brand-new episode (no existing media_item for the file),
+        the title-based KodiShow lookup must ignore removed shows.
+        """
+        from logsaga.observe.poller import _upsert_media_item
+
+        old_show = self._show(db_session, "Dig", 2015, KodiState.removed, kodi_idShow=3)
+        new_show = self._show(db_session, "Dig", 2026, KodiState.unwatched, kodi_idShow=4)
+
+        identity = self._make_identity(tmdb_id=None, tvdb_id=None)
+        mock_conn = MagicMock()
+
+        with patch("logsaga.observe.poller.identify_file", return_value=identity):
+            item = _upsert_media_item(db_session, 501, mock_conn)
+
+        db_session.flush()
+        assert item is not None
+        assert item.show_id == new_show.id, (
+            "Episode was linked to removed 2015 show instead of active 2026 show"
+        )
+
+
+# ---------------------------------------------------------------------------
 # enrich_item() tests
 # ---------------------------------------------------------------------------
 class TestEnrichItem:

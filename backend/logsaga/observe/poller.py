@@ -99,8 +99,17 @@ def _upsert_media_item(
       3. tvdb_id (+ season/episode) — fallback if tmdb_id not available
       4. Create new MediaItem
     """
-    # 1. Fast path: file already tracked
-    item = db.query(MediaItem).filter_by(kodi_file_id=file_id).first()
+    # 1. Fast path: file already tracked and not removed.
+    # Exclude removed items: a Kodi rematch (show refreshed to different TMDB entry)
+    # keeps the same kodi_file_id on the new episodes but marks the old ones removed.
+    # Without this filter we could return the stale removed item and attribute new
+    # play activity to the wrong show.
+    item = (
+        db.query(MediaItem)
+        .filter_by(kodi_file_id=file_id)
+        .filter(MediaItem.kodi_state != KodiState.removed)
+        .first()
+    )
     if item:
         return item
 
@@ -203,8 +212,15 @@ def _upsert_media_item(
     # without waiting for the next full library sync (which runs every 2 h).
     # Library sync already has the correct show_id_map; this covers the gap
     # when a new episode is first detected by polling before library sync fires.
+    # Skip removed shows: a rematch leaves the old show entry marked removed
+    # with the same title, so we must exclude it or we'd link to the wrong show.
     if identity.media_type == "episode" and identity.show_title:
-        show = db.query(KodiShow).filter(KodiShow.title == identity.show_title).first()
+        show = (
+            db.query(KodiShow)
+            .filter(KodiShow.title == identity.show_title)
+            .filter(KodiShow.kodi_state != KodiState.removed)
+            .first()
+        )
         if show:
             item.show_id = show.id
 
