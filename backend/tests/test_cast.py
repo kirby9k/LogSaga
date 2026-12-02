@@ -9,6 +9,8 @@ Covers:
   - GET /api/actors/{id}: 404 when person not in DB
   - GET /api/actors/{id}: correct watched/library grouping (TV by show, movie by item)
   - EpisodeSummaryOut.last_session_at: populated by get_show_detail
+  - POST /shows/{id}/refresh-cast: 404, 503, 202
+  - POST /items/{id}/refresh-cast: 404, 503, 422 (no tmdb_id), 202 (episode + movie)
 """
 
 from __future__ import annotations
@@ -711,3 +713,152 @@ class TestGetCastStatus:
         data = resp.json()
         assert data["items_with_cast"] == 1
         assert data["pending_items"] == 0
+
+
+# ---------------------------------------------------------------------------
+# TestRefreshCastEndpoints
+# ---------------------------------------------------------------------------
+class TestRefreshCastEndpoints:
+    """Tests for POST /shows/{id}/refresh-cast and POST /items/{id}/refresh-cast.
+
+    These endpoints fire a background task and return 202 immediately.
+    The tests validate the endpoint response only — the background TMDB
+    network calls are not awaited or executed in the test environment.
+    """
+
+    # --- POST /shows/{show_id}/refresh-cast ---
+
+    def test_post_refresh_show_cast_404(self, client, db_session):
+        resp = client.post("/api/shows/9999/refresh-cast")
+        assert resp.status_code == 404
+
+    def test_post_refresh_show_cast_503_no_tmdb(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        show = _make_show(db_session)
+        db_session.commit()
+
+        no_tmdb = Settings(tmdb_api_key="")
+        app.dependency_overrides[get_cfg] = lambda: no_tmdb
+        try:
+            resp = client.post(f"/api/shows/{show.id}/refresh-cast")
+            assert resp.status_code == 503
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)
+
+    def test_post_refresh_show_cast_202(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        show = _make_show(db_session, tmdb_id="9999")
+        db_session.commit()
+
+        fake_tmdb = Settings(tmdb_api_key="fake_test_key")
+        app.dependency_overrides[get_cfg] = lambda: fake_tmdb
+        try:
+            resp = client.post(f"/api/shows/{show.id}/refresh-cast")
+            assert resp.status_code == 202
+            assert "message" in resp.json()
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)
+
+    # --- POST /items/{item_id}/refresh-cast ---
+
+    def test_post_refresh_item_cast_404(self, client, db_session):
+        resp = client.post("/api/items/9999/refresh-cast")
+        assert resp.status_code == 404
+
+    def test_post_refresh_item_cast_503_no_tmdb(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        movie = _make_movie(db_session, tmdb_id="12345")
+        db_session.commit()
+
+        no_tmdb = Settings(tmdb_api_key="")
+        app.dependency_overrides[get_cfg] = lambda: no_tmdb
+        try:
+            resp = client.post(f"/api/items/{movie.id}/refresh-cast")
+            assert resp.status_code == 503
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)
+
+    def test_post_refresh_item_cast_movie_no_tmdb_id(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        movie = _make_movie(db_session, tmdb_id="")
+        movie.tmdb_id = None
+        db_session.commit()
+
+        fake_tmdb = Settings(tmdb_api_key="fake_test_key")
+        app.dependency_overrides[get_cfg] = lambda: fake_tmdb
+        try:
+            resp = client.post(f"/api/items/{movie.id}/refresh-cast")
+            assert resp.status_code == 422
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)
+
+    def test_post_refresh_item_cast_episode_no_show(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        # Episode with no show_id and no tmdb_id — cannot resolve TMDB ID
+        ep = MediaItem(
+            media_type="episode",
+            title="Orphan Episode",
+            season=1,
+            episode=1,
+            runtime_s=1320,
+            kodi_state=KodiState.watched,
+            kodi_media_id=99,
+            created_at=_NOW,
+            updated_at=_NOW,
+            tmdb_id=None,
+            show_id=None,
+        )
+        db_session.add(ep)
+        db_session.commit()
+
+        fake_tmdb = Settings(tmdb_api_key="fake_test_key")
+        app.dependency_overrides[get_cfg] = lambda: fake_tmdb
+        try:
+            resp = client.post(f"/api/items/{ep.id}/refresh-cast")
+            assert resp.status_code == 422
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)
+
+    def test_post_refresh_item_cast_episode_202(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        show = _make_show(db_session, tmdb_id="9999")
+        ep = _make_episode(db_session, show)
+        ep.tmdb_id = None  # realistic: episode has no own tmdb_id
+        db_session.commit()
+
+        fake_tmdb = Settings(tmdb_api_key="fake_test_key")
+        app.dependency_overrides[get_cfg] = lambda: fake_tmdb
+        try:
+            resp = client.post(f"/api/items/{ep.id}/refresh-cast")
+            assert resp.status_code == 202
+            assert "message" in resp.json()
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)
+
+    def test_post_refresh_item_cast_movie_202(self, client, db_session):
+        from logsaga.api.deps import get_cfg
+        from logsaga.config import Settings
+
+        movie = _make_movie(db_session, tmdb_id="12345")
+        db_session.commit()
+
+        fake_tmdb = Settings(tmdb_api_key="fake_test_key")
+        app.dependency_overrides[get_cfg] = lambda: fake_tmdb
+        try:
+            resp = client.post(f"/api/items/{movie.id}/refresh-cast")
+            assert resp.status_code == 202
+            assert "message" in resp.json()
+        finally:
+            app.dependency_overrides.pop(get_cfg, None)

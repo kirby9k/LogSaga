@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useShowDetail } from '@/api/queries'
+import { useShowDetail, useRefreshShowCast } from '@/api/queries'
 import type { WatchedItemIn } from '@/api/queries'
 import { AddToHistoryDialog } from '@/components/shared/AddToHistoryDialog'
 import { CastRow } from '@/components/shared/CastRow'
@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/collapsible'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { BookmarkPlus, Check, ChevronDown, ChevronRight, Tv } from 'lucide-react'
+import { BookmarkPlus, Check, ChevronDown, ChevronRight, RefreshCw, Tv } from 'lucide-react'
 import { format, parseISO } from 'date-fns'
 import { formatEpisode } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -32,6 +32,7 @@ function ShowDetailPage() {
   const { data: show, isLoading, isError } = useShowDetail(id)
   const [openSeasons, setOpenSeasons] = useState<Record<number, boolean>>({})
   const [addDialogOpen, setAddDialogOpen] = useState(false)
+  const refreshCast = useRefreshShowCast(id)
 
   const toggleSeason = (seasonNum: number) =>
     setOpenSeasons(prev => ({ ...prev, [seasonNum]: !prev[seasonNum] }))
@@ -168,6 +169,23 @@ function ShowDetailPage() {
               </div>
             )
           })()}
+
+          {/* Refresh cast (show-level + per-episode guest stars) */}
+          {show.tmdb_id && (
+            <div className="mt-3">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={refreshCast.isPending}
+                onClick={() => refreshCast.mutate()}
+              >
+                {refreshCast.isPending
+                  ? <><RefreshCw size={14} className="mr-1.5 animate-spin" />Refreshing Cast…</>
+                  : <><RefreshCw size={14} className="mr-1.5" />Refresh Cast</>
+                }
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 

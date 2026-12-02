@@ -354,5 +354,46 @@ New file added to Kodi library (not yet seen by poll loop)
 |---|---|---|
 | Cast for library-sync-new items | `_fill_missing_cast_bg` is cache-only; no TMDB call | Cast sync loop catches within 24 h, or run `enrich-cast` |
 | `tmdb_id` for items Kodi never scraped a TMDB ID for | Kodi only writes `uniqueid` rows when it scrapes | Run `enrich-tmdb-ids` |
-| Per-episode guest star cast | Separate from show-level cast | Run `enrich-episode-cast` |
+| Per-episode guest star cast | Separate from show-level cast | Run `enrich-episode-cast`, or use the Refresh Cast button |
 | Metadata for items created before migration 0003 | Fields weren't stored then | Run `enrich-metadata` |
+
+---
+
+## On-demand cast refresh (user-triggered)
+
+Two API endpoints allow force-refreshing cast for a specific show or item from the UI.
+They bypass the 30-day `cast_fetched_at` cooldown entirely.
+
+### `POST /api/shows/{show_id}/refresh-cast`
+
+Triggered by the **Refresh Cast** button on the show detail page (shown when `tmdb_id` is set).
+
+Background task `_force_refresh_cast_for_show_bg`:
+1. Collects all non-season-0 episodes for the show
+2. Invalidates `tmdb_cache` for `tv:{tmdb_id}` and every `tv:{tmdb_id}:ep:{s}:{e}:credits` entry
+3. Deletes all `item_cast` rows keyed to `show_id` (show-level) and to episode `media_item_id`s
+4. Calls `tv_detail(tmdb_id)` → re-fetches and caches fresh show-level credits
+5. Calls `populate_cast_for_show()` → writes new show-level `item_cast` rows
+6. Fans out per-episode: `episode_credits(tmdb_id, s, e)` + `_insert_episode_cast()` for all episodes, concurrently (semaphore=5)
+
+Returns 202 immediately; background task runs asynchronously.
+Returns 503 if TMDB is not configured. Returns 404 if show does not exist.
+
+### `POST /api/items/{item_id}/refresh-cast`
+
+Triggered by the **Refresh Cast** button on the episode or movie detail page.
+
+**For episodes** — background task `_force_refresh_cast_for_episode_bg`:
+1. Resolves `tmdb_id` from the episode item itself, or falls back to the parent `KodiShow.tmdb_id`
+2. Invalidates `tmdb_cache` for `tv:{tmdb_id}:ep:{season}:{episode}:credits`
+3. Deletes `item_cast` rows keyed to this episode's `media_item_id`
+4. Calls `episode_credits(tmdb_id, season, episode)` + `_insert_episode_cast()` to repopulate
+
+**For movies** — background task `_force_refresh_cast_for_movie_bg`:
+1. Invalidates `tmdb_cache` for `movie:{tmdb_id}`
+2. Deletes `item_cast` rows keyed to this movie's `media_item_id`
+3. Calls `movie_detail(tmdb_id)` → re-fetches credits
+4. Calls `populate_cast_for_item()` to repopulate
+
+Returns 202 immediately. Returns 503 if TMDB not configured; 404 if item not found;
+422 if no TMDB ID can be resolved.

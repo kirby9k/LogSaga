@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useItem, useHideSession, useRecoverItemArtwork } from '@/api/queries'
+import { useItem, useHideSession, useRecoverItemArtwork, useRefreshItemCast } from '@/api/queries'
 import type { WatchedItemIn } from '@/api/queries'
 import { AddToHistoryDialog } from '@/components/shared/AddToHistoryDialog'
 import { CastRow } from '@/components/shared/CastRow'
@@ -80,6 +80,7 @@ function ItemDetailPage() {
   const { data, isLoading, isError } = useItem(id)
   const [addDialogOpen, setAddDialogOpen] = useState(false)
   const recoverArtwork = useRecoverItemArtwork(id)
+  const refreshCast = useRefreshItemCast(id)
 
   const missingRequiredArt = useMemo(() => {
     if (!data) return false
@@ -271,7 +272,7 @@ function ItemDetailPage() {
             )}
           </div>
 
-          {/* Add to History + Fetch Missing Artwork */}
+          {/* Add to History + Fetch Missing Artwork + Refresh Cast */}
           <div className="flex flex-wrap gap-2 pt-1">
             {data.tmdb_id && (
               <Button
@@ -293,6 +294,19 @@ function ItemDetailPage() {
                 {recoverArtwork.isPending
                   ? <><RefreshCw size={14} className="mr-1.5 animate-spin" /> Fetching…</>
                   : 'Fetch Missing Artwork'
+                }
+              </Button>
+            )}
+            {(data.media_type === 'movie' ? !!data.tmdb_id : !!data.show_id) && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={refreshCast.isPending}
+                onClick={() => refreshCast.mutate()}
+              >
+                {refreshCast.isPending
+                  ? <><RefreshCw size={14} className="mr-1.5 animate-spin" />Refreshing Cast…</>
+                  : <><RefreshCw size={14} className="mr-1.5" />Refresh Cast</>
                 }
               </Button>
             )}

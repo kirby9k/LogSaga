@@ -115,6 +115,32 @@ export interface paths {
       };
     };
   };
+  "/api/shows/{show_id}/refresh-cast": {
+    post: {
+      parameters: {
+        path: { show_id: number };
+      };
+      responses: {
+        202: { content: { "application/json": { message: string } } };
+        404: { content: { "application/json": unknown } };
+        422: { content: { "application/json": unknown } };
+        503: { content: { "application/json": unknown } };
+      };
+    };
+  };
+  "/api/items/{item_id}/refresh-cast": {
+    post: {
+      parameters: {
+        path: { item_id: number };
+      };
+      responses: {
+        202: { content: { "application/json": { message: string } } };
+        404: { content: { "application/json": unknown } };
+        422: { content: { "application/json": unknown } };
+        503: { content: { "application/json": unknown } };
+      };
+    };
+  };
   "/api/stats": {
     get: {
       parameters: {

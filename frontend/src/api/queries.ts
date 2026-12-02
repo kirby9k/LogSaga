@@ -987,3 +987,41 @@ export function useRecoverItemArtwork(itemId: number) {
     },
   })
 }
+
+// ---------------------------------------------------------------------------
+// POST /api/shows/{show_id}/refresh-cast  — force-refresh show + episode cast
+// ---------------------------------------------------------------------------
+export function useRefreshShowCast(showId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (): Promise<void> => {
+      const response = await fetch(`/api/shows/${showId}/refresh-cast`, { method: 'POST' })
+      if (!response.ok) {
+        const text = await response.text()
+        throw new Error(text || `HTTP ${response.status}`)
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: QK.showDetail(showId) })
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/items/{item_id}/refresh-cast  — force-refresh item cast
+// ---------------------------------------------------------------------------
+export function useRefreshItemCast(itemId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (): Promise<void> => {
+      const response = await fetch(`/api/items/${itemId}/refresh-cast`, { method: 'POST' })
+      if (!response.ok) {
+        const text = await response.text()
+        throw new Error(text || `HTTP ${response.status}`)
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: QK.item(itemId) })
+    },
+  })
+}

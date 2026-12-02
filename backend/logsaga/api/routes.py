@@ -170,6 +170,227 @@ async def _refresh_cast_for_movie_bg(app, item_id: int) -> None:
         log.warning("page_cast_refresh_movie_failed", extra={"item_id": item_id, "error": str(exc)})
 
 
+async def _force_refresh_cast_for_show_bg(app, show_id: int) -> None:
+    """Background: force-refresh TMDB cast for a show and all its episodes.
+
+    Unlike the passive _refresh_cast_for_show_bg (triggered automatically on
+    page load when stale), this is an explicit user action. It:
+      1. Invalidates tmdb_cache for the show-level tv_detail entry and all
+         known episode credits entries so we bypass the 30-day TTL.
+      2. Deletes existing ItemCast rows for the show (both show_id-keyed and
+         any episode media_item_id-keyed rows) so _insert_cast can repopulate.
+      3. Re-fetches tv_detail (caches fresh show-level credits).
+      4. Re-fetches per-episode credits concurrently (semaphore=5) for all
+         non-season-0 episodes.
+      5. Stamps cast_fetched_at on success.
+    """
+    from datetime import datetime as _dt
+
+    from sqlalchemy.orm import sessionmaker as _sm
+
+    from logsaga.api.cast import _insert_episode_cast, populate_cast_for_show
+    from logsaga.models import ItemCast as _ItemCast
+    from logsaga.models import KodiShow as _KodiShow
+    from logsaga.models import MediaItem as _MediaItem
+    from logsaga.tmdb.client import TMDBClient
+
+    cfg = app.state.settings
+    if not cfg.tmdb_api_key:
+        return
+    engine = app.state.engine
+    SessionLocal = _sm(bind=engine, autoflush=False)
+    now = _dt.utcnow()
+
+    try:
+        # Phase 1: gather episode list, invalidate caches, delete stale rows
+        with SessionLocal() as db:
+            show = db.get(_KodiShow, show_id)
+            if show is None or not show.tmdb_id:
+                return
+            tmdb_id = int(show.tmdb_id)
+
+            episode_rows = (
+                db.query(_MediaItem.id, _MediaItem.season, _MediaItem.episode)
+                .filter(
+                    _MediaItem.show_id == show_id,
+                    _MediaItem.media_type == "episode",
+                    _MediaItem.season.isnot(None),
+                    _MediaItem.season > 0,
+                    _MediaItem.episode.isnot(None),
+                )
+                .all()
+            )
+            ep_tuples = [(r[0], r[1], r[2]) for r in episode_rows]
+
+            tmdb = TMDBClient(cfg.tmdb_api_key, db)
+            tmdb.invalidate(f"tv:{tmdb_id}")
+            for _, season, episode in ep_tuples:
+                tmdb.invalidate(f"tv:{tmdb_id}:ep:{season}:{episode}:credits")
+
+            db.query(_ItemCast).filter(_ItemCast.show_id == show_id).delete()
+            if ep_tuples:
+                ep_item_ids = [r[0] for r in ep_tuples]
+                db.query(_ItemCast).filter(
+                    _ItemCast.media_item_id.in_(ep_item_ids)
+                ).delete()
+            db.commit()
+
+        # Phase 2: re-fetch show-level credits
+        with SessionLocal() as db:
+            show = db.get(_KodiShow, show_id)
+            if show is None:
+                return
+            tmdb = TMDBClient(cfg.tmdb_api_key, db)
+            await tmdb.tv_detail(tmdb_id)
+            populate_cast_for_show(show, db)
+            show.cast_fetched_at = now
+            db.commit()
+
+        # Phase 3: re-fetch per-episode credits concurrently
+        if not ep_tuples:
+            return
+
+        sem = asyncio.Semaphore(5)
+
+        async def _enrich_ep(item_id: int, season: int, episode: int) -> bool:
+            async with sem:
+                with SessionLocal() as db:
+                    try:
+                        tmdb = TMDBClient(cfg.tmdb_api_key, db)
+                        ep_credits = await tmdb.episode_credits(tmdb_id, season, episode)
+                        _insert_episode_cast(ep_credits, db, media_item_id=item_id)
+                        return True
+                    except Exception as exc:
+                        db.rollback()
+                        log.warning(
+                            "force_refresh_cast_ep_failed",
+                            extra={
+                                "show_id": show_id,
+                                "item_id": item_id,
+                                "season": season,
+                                "episode": episode,
+                                "error": str(exc),
+                            },
+                        )
+                        return False
+
+        await asyncio.gather(*[_enrich_ep(iid, s, e) for iid, s, e in ep_tuples])
+
+    except Exception as exc:
+        log.warning(
+            "force_refresh_cast_show_failed",
+            extra={"show_id": show_id, "error": str(exc)},
+        )
+
+
+async def _force_refresh_cast_for_episode_bg(app, item_id: int) -> None:
+    """Background: force-refresh TMDB per-episode credits for one episode.
+
+    Invalidates the tmdb_cache entry for the episode's credits, deletes
+    existing ItemCast rows for this episode's media_item_id, then re-fetches
+    and re-populates. Uses the parent show's tmdb_id when the episode row
+    has no own tmdb_id (normal for episodes).
+    """
+    from sqlalchemy.orm import sessionmaker as _sm
+
+    from logsaga.api.cast import _insert_episode_cast
+    from logsaga.models import ItemCast as _ItemCast
+    from logsaga.models import KodiShow as _KodiShow
+    from logsaga.models import MediaItem as _MediaItem
+    from logsaga.tmdb.client import TMDBClient
+
+    cfg = app.state.settings
+    if not cfg.tmdb_api_key:
+        return
+    engine = app.state.engine
+    SessionLocal = _sm(bind=engine, autoflush=False)
+
+    try:
+        with SessionLocal() as db:
+            item = db.get(_MediaItem, item_id)
+            if item is None or item.season is None or item.episode is None:
+                return
+
+            ep_tmdb_id = item.tmdb_id
+            if not ep_tmdb_id and item.show_id is not None:
+                parent = db.get(_KodiShow, item.show_id)
+                if parent:
+                    ep_tmdb_id = parent.tmdb_id
+            if not ep_tmdb_id:
+                return
+
+            tmdb_id = int(ep_tmdb_id)
+            season, episode = item.season, item.episode
+
+            tmdb = TMDBClient(cfg.tmdb_api_key, db)
+            tmdb.invalidate(f"tv:{tmdb_id}:ep:{season}:{episode}:credits")
+
+            db.query(_ItemCast).filter(_ItemCast.media_item_id == item_id).delete()
+            db.commit()
+
+        with SessionLocal() as db:
+            tmdb = TMDBClient(cfg.tmdb_api_key, db)
+            ep_credits = await tmdb.episode_credits(tmdb_id, season, episode)
+            _insert_episode_cast(ep_credits, db, media_item_id=item_id)
+
+    except Exception as exc:
+        log.warning(
+            "force_refresh_cast_episode_failed",
+            extra={"item_id": item_id, "error": str(exc)},
+        )
+
+
+async def _force_refresh_cast_for_movie_bg(app, item_id: int) -> None:
+    """Background: force-refresh TMDB credits for one movie.
+
+    Invalidates the movie's tmdb_cache entry, deletes existing ItemCast rows
+    for this item, then re-fetches and re-populates.
+    """
+    from datetime import datetime as _dt
+
+    from sqlalchemy.orm import sessionmaker as _sm
+
+    from logsaga.api.cast import populate_cast_for_item
+    from logsaga.models import ItemCast as _ItemCast
+    from logsaga.tmdb.client import TMDBClient
+
+    cfg = app.state.settings
+    if not cfg.tmdb_api_key:
+        return
+    engine = app.state.engine
+    SessionLocal = _sm(bind=engine, autoflush=False)
+    now = _dt.utcnow()
+
+    try:
+        with SessionLocal() as db:
+            item = db.get(MediaItem, item_id)
+            if item is None or not item.tmdb_id:
+                return
+            tmdb_id = int(item.tmdb_id)
+
+            tmdb = TMDBClient(cfg.tmdb_api_key, db)
+            tmdb.invalidate(f"movie:{tmdb_id}")
+
+            db.query(_ItemCast).filter(_ItemCast.media_item_id == item_id).delete()
+            db.commit()
+
+        with SessionLocal() as db:
+            item = db.get(MediaItem, item_id)
+            if item is None:
+                return
+            tmdb = TMDBClient(cfg.tmdb_api_key, db)
+            await tmdb.movie_detail(tmdb_id)
+            populate_cast_for_item(item, db)
+            item.cast_fetched_at = now
+            db.commit()
+
+    except Exception as exc:
+        log.warning(
+            "force_refresh_cast_movie_failed",
+            extra={"item_id": item_id, "error": str(exc)},
+        )
+
+
 async def _refresh_actor_bio_bg(app, tmdb_person_id: int) -> None:
     """Background: refresh actor biography from TMDB. Stamps fetched_at on success."""
     from datetime import datetime as _dt
@@ -1204,6 +1425,83 @@ async def recover_item_artwork(
     db.expire(item)
     db.refresh(item)
     return [ArtworkOut.model_validate(a) for a in item.artwork]
+
+
+# ---------------------------------------------------------------------------
+# POST /shows/{show_id}/refresh-cast
+# ---------------------------------------------------------------------------
+@router.post("/shows/{show_id}/refresh-cast", status_code=202)
+async def refresh_show_cast(
+    show_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    cfg: Settings = Depends(get_cfg),
+) -> dict:
+    """
+    Force-refresh cast for a TV show and all its episodes.
+
+    Re-fetches show-level and per-episode TMDB credits regardless of
+    cast_fetched_at. Invalidates the TMDB cache for affected entries, deletes
+    stale ItemCast rows, then re-fetches and repopulates. Fires a background
+    task and returns 202 immediately.
+
+    Returns 404 if the show does not exist.
+    Returns 503 if TMDB is not configured.
+    """
+    show = db.get(KodiShow, show_id)
+    if show is None:
+        raise HTTPException(status_code=404, detail=f"Show {show_id} not found")
+    if not cfg.tmdb_api_key:
+        raise HTTPException(status_code=503, detail="TMDB not configured")
+    asyncio.create_task(_force_refresh_cast_for_show_bg(request.app, show_id))
+    return {"message": "Cast refresh triggered"}
+
+
+# ---------------------------------------------------------------------------
+# POST /items/{item_id}/refresh-cast
+# ---------------------------------------------------------------------------
+@router.post("/items/{item_id}/refresh-cast", status_code=202)
+async def refresh_item_cast(
+    item_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    cfg: Settings = Depends(get_cfg),
+) -> dict:
+    """
+    Force-refresh cast for a single media item.
+
+    For episodes: re-fetches per-episode credits (cast + guest stars) for
+    this episode only, using the parent show's TMDB ID. For movies: re-fetches
+    movie credits. Fires a background task and returns 202 immediately.
+
+    Returns 404 if the item does not exist.
+    Returns 503 if TMDB is not configured.
+    Returns 422 if the TMDB ID cannot be resolved.
+    """
+    item = db.get(MediaItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
+    if not cfg.tmdb_api_key:
+        raise HTTPException(status_code=503, detail="TMDB not configured")
+
+    if item.media_type == "movie":
+        if not item.tmdb_id:
+            raise HTTPException(status_code=422, detail="Movie has no TMDB ID — cannot refresh cast")
+        asyncio.create_task(_force_refresh_cast_for_movie_bg(request.app, item_id))
+    else:
+        ep_tmdb_id = item.tmdb_id
+        if not ep_tmdb_id and item.show_id is not None:
+            parent = db.get(KodiShow, item.show_id)
+            if parent:
+                ep_tmdb_id = parent.tmdb_id
+        if not ep_tmdb_id:
+            raise HTTPException(
+                status_code=422,
+                detail="Episode has no TMDB ID on item or parent show",
+            )
+        asyncio.create_task(_force_refresh_cast_for_episode_bg(request.app, item_id))
+
+    return {"message": "Cast refresh triggered"}
 
 
 # ---------------------------------------------------------------------------
