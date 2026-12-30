@@ -89,6 +89,7 @@ class CompletionReason(str, enum.Enum):
     kodi_playcount = "kodi_playcount"  # Kodi bumped playCount (natural end or Device 2)
     kodi_marked = "kodi_marked"    # "Mark as watched" from Kodi menu (future: distinguishable)
     manual = "manual"              # manually added via POST /api/watched
+    trakt = "trakt"                # imported from Trakt export ZIP
 
 
 class SessionSource(str, enum.Enum):
@@ -359,6 +360,69 @@ class WatchSession(Base):
         Index("ix_watch_session_media_item_id", "media_item_id"),
         Index("ix_watch_session_started_at", "started_at"),
         Index("ix_watch_session_status", "status"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# trakt_import_batch — one row per Trakt import attempt
+# ---------------------------------------------------------------------------
+class TraktImportBatch(Base):
+    __tablename__ = "trakt_import_batch"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    upload_id: Mapped[str] = mapped_column(String(36), nullable=False)
+
+    # pending → running → done | failed; done → undone
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    backup_filename: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+
+    # Aggregate counts (set when status=done)
+    sessions_skip: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sessions_merge: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sessions_replace_placeholder: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sessions_new_session: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    affected: Mapped[list["TraktImportSession"]] = relationship(back_populates="batch")
+
+
+# ---------------------------------------------------------------------------
+# trakt_import_session — one row per session affected by an import batch
+# ---------------------------------------------------------------------------
+class TraktImportSession(Base):
+    __tablename__ = "trakt_import_session"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    batch_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("trakt_import_batch.id"), nullable=False
+    )
+
+    # The watch_session row that was created/modified.
+    # Intentionally not a FK: for new_session rows the session is deleted on undo,
+    # and an enforced FK would cause integrity errors. Treated as a logical reference.
+    session_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    # "merge" | "replace_placeholder" | "new_session"
+    # "skip" is NOT recorded (counted in batch but nothing to undo)
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+
+    # True for new_session rows — undo deletes the session instead of restoring fields
+    is_created: Mapped[bool] = mapped_column(Integer, nullable=False, default=False)
+
+    # Original field values stored for undo (NULL for new_session rows)
+    orig_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    orig_source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    orig_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    orig_completion_reason: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    orig_trakt_history_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    batch: Mapped["TraktImportBatch"] = relationship(back_populates="affected")
+
+    __table_args__ = (
+        Index("ix_trakt_import_session_batch_id", "batch_id"),
     )
 
 

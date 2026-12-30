@@ -1046,6 +1046,100 @@ export function useTraktAnalyze() {
 }
 
 // ---------------------------------------------------------------------------
+// Trakt import batch types
+// ---------------------------------------------------------------------------
+export interface TraktImportStartOut {
+  batch_id: number
+  message: string
+}
+
+export interface TraktBatchOut {
+  id: number
+  upload_id: string
+  /** "pending" | "running" | "done" | "failed" | "undone" */
+  status: string
+  started_at: string
+  finished_at: string | null
+  error: string | null
+  backup_filename: string | null
+  sessions_skip: number
+  sessions_merge: number
+  sessions_replace_placeholder: number
+  sessions_new_session: number
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/trakt/import/{upload_id}  — start import job
+// ---------------------------------------------------------------------------
+export function useTraktImport() {
+  return useMutation({
+    mutationFn: async (uploadId: string): Promise<TraktImportStartOut> => {
+      const r = await fetch(`/api/admin/trakt/import/${uploadId}`, { method: 'POST' })
+      if (!r.ok) {
+        const text = await r.text()
+        throw new Error(text || `HTTP ${r.status}`)
+      }
+      return r.json()
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/admin/trakt/batches/{batch_id}  — poll a single batch
+// ---------------------------------------------------------------------------
+export function useTraktBatch(batchId: number | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ['traktBatch', batchId],
+    queryFn: async (): Promise<TraktBatchOut> => {
+      const r = await fetch(`/api/admin/trakt/batches/${batchId}`)
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      return r.json()
+    },
+    enabled: enabled && batchId !== null,
+    refetchInterval: (query) => {
+      const s = query.state.data?.status
+      return s === 'running' || s === 'pending' ? 1000 : false
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/admin/trakt/batches  — list all batches (batch history)
+// ---------------------------------------------------------------------------
+export function useTraktBatches() {
+  return useQuery({
+    queryKey: ['traktBatches'],
+    queryFn: async (): Promise<TraktBatchOut[]> => {
+      const r = await fetch('/api/admin/trakt/batches')
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      return r.json()
+    },
+    staleTime: 10_000,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/trakt/batches/{batch_id}/undo  — undo an import batch
+// ---------------------------------------------------------------------------
+export function useTraktUndo() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (batchId: number) => {
+      const r = await fetch(`/api/admin/trakt/batches/${batchId}/undo`, { method: 'POST' })
+      if (!r.ok) {
+        const text = await r.text()
+        throw new Error(text || `HTTP ${r.status}`)
+      }
+      return r.json()
+    },
+    onSuccess: (_data, batchId) => {
+      queryClient.invalidateQueries({ queryKey: ['traktBatches'] })
+      queryClient.invalidateQueries({ queryKey: ['traktBatch', batchId] })
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
 // POST /api/items/{item_id}/refresh-cast  — force-refresh item cast
 // ---------------------------------------------------------------------------
 export function useRefreshItemCast(itemId: number) {

@@ -642,6 +642,36 @@ class TraktDryRunOut(BaseModel):
     show_ratings_count: int
 
 
+class TraktImportStartOut(BaseModel):
+    """Returned immediately when an import job is queued (202 Accepted)."""
+    batch_id: int
+    message: str
+
+
+class TraktBatchOut(BaseModel):
+    """State of one Trakt import batch (pending/running/done/failed/undone)."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    upload_id: str
+    status: str           # pending | running | done | failed | undone
+    started_at: UTCDatetime
+    finished_at: Optional[UTCDatetime]
+    error: Optional[str]
+    backup_filename: Optional[str]
+    sessions_skip: int
+    sessions_merge: int
+    sessions_replace_placeholder: int
+    sessions_new_session: int
+
+
+class TraktUndoOut(BaseModel):
+    """Returned when an import batch is successfully undone."""
+    batch_id: int
+    undone_count: int
+    message: str
+
+
 # ---------------------------------------------------------------------------
 # Actor TMDB recommendations
 # ---------------------------------------------------------------------------
