@@ -81,6 +81,10 @@ from logsaga.api.schemas import (
     BackupInfoOut,
     BackupListOut,
     RestoreResultOut,
+    TraktBatchOut,
+    TraktDryRunOut,
+    TraktImportStartOut,
+    TraktUndoOut,
     VerifyResultOut,
 )
 from logsaga.config import Settings
@@ -96,6 +100,7 @@ from logsaga.models import (
     RecentlyViewed,
     SessionStatus,
     SyncState,
+    TraktImportBatch,
     WatchSession,
 )
 
@@ -4403,3 +4408,165 @@ def delete_backup_route(
         zip_path.unlink()
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to delete backup: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Trakt export — analyze (dry run)
+# ---------------------------------------------------------------------------
+
+@router.post("/admin/trakt/analyze", response_model=TraktDryRunOut)
+async def trakt_analyze_route(
+    file: UploadFile = _File(...),
+    db: Session = Depends(get_db),
+    cfg: Settings = Depends(get_cfg),
+) -> TraktDryRunOut:
+    """
+    Parse a Trakt export ZIP and return a dry-run summary.
+
+    Nothing is written to the LogSAGA database.
+    The ZIP is stored temporarily; use the returned upload_id to commit (Phase 4).
+    """
+    from dataclasses import asdict as _asdict
+    from logsaga.trakt.service import analyze_upload as _analyze_upload
+
+    result = await _analyze_upload(file, db, cfg)
+    return TraktDryRunOut(**_asdict(result))
+
+
+# ---------------------------------------------------------------------------
+# Trakt export — commit + undo
+# ---------------------------------------------------------------------------
+
+async def _commit_batch_bg(
+    engine: object,
+    batch_id: int,
+    upload_id: str,
+    tmdb_api_key: Optional[str],
+) -> None:
+    """Fire-and-forget: run commit_import in a background thread."""
+    from logsaga.trakt.service import commit_import as _commit
+
+    await asyncio.to_thread(_commit, batch_id, upload_id, engine, tmdb_api_key)
+
+
+def _batch_to_out(batch: TraktImportBatch) -> TraktBatchOut:
+    return TraktBatchOut(
+        id=batch.id,
+        upload_id=batch.upload_id,
+        status=batch.status,
+        started_at=batch.started_at,
+        finished_at=batch.finished_at,
+        error=batch.error,
+        backup_filename=batch.backup_filename,
+        sessions_skip=batch.sessions_skip,
+        sessions_merge=batch.sessions_merge,
+        sessions_replace_placeholder=batch.sessions_replace_placeholder,
+        sessions_new_session=batch.sessions_new_session,
+        items_created=batch.items_created,
+    )
+
+
+@router.post(
+    "/admin/trakt/import/{upload_id}",
+    response_model=TraktImportStartOut,
+    status_code=202,
+)
+async def trakt_import_route(
+    upload_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    cfg: Settings = Depends(get_cfg),
+) -> TraktImportStartOut:
+    """
+    Start a Trakt import job in the background.
+
+    The ZIP identified by upload_id must still exist on disk (uploaded via /analyze).
+    Returns 202 immediately with the batch_id. Poll GET /admin/trakt/batches/{batch_id}
+    to check status.
+    """
+    from logsaga.trakt.service import _trakt_imports_dir as _tid
+
+    zip_path = _tid(cfg.logsaga_db_path) / f"{upload_id}.zip"
+    if not zip_path.exists():
+        raise HTTPException(status_code=404, detail=f"Upload {upload_id} not found or expired")
+
+    # Create a pre-import backup (best-effort — import proceeds even if backup fails)
+    backup_filename: Optional[str] = None
+    try:
+        from logsaga.backup.manager import create_backup as _create_backup
+
+        binfo = await asyncio.to_thread(_create_backup, cfg.logsaga_db_path)
+        backup_filename = binfo.filename
+        log.info("Pre-import backup created: %s", backup_filename)
+    except Exception as exc:
+        log.warning("Pre-import backup failed (import will proceed): %s", exc)
+
+    # Create the batch row
+    batch = TraktImportBatch(
+        upload_id=upload_id,
+        status="pending",
+        started_at=_now_utc(),
+        backup_filename=backup_filename,
+    )
+    db.add(batch)
+    db.commit()
+    db.refresh(batch)
+    batch_id = batch.id
+
+    tmdb_key = cfg.tmdb_api_key.get_secret_value() if cfg.tmdb_api_key else None
+    asyncio.create_task(
+        _commit_batch_bg(request.app.state.engine, batch_id, upload_id, tmdb_key)
+    )
+
+    return TraktImportStartOut(batch_id=batch_id, message="Import started")
+
+
+@router.get("/admin/trakt/batches/{batch_id}", response_model=TraktBatchOut)
+def trakt_batch_route(
+    batch_id: int,
+    db: Session = Depends(get_db),
+) -> TraktBatchOut:
+    """Return the current state of a Trakt import batch."""
+    batch = db.get(TraktImportBatch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+    return _batch_to_out(batch)
+
+
+@router.get("/admin/trakt/batches", response_model=list[TraktBatchOut])
+def trakt_batches_route(
+    db: Session = Depends(get_db),
+) -> list[TraktBatchOut]:
+    """Return all Trakt import batches, newest first (max 50)."""
+    rows = (
+        db.query(TraktImportBatch)
+        .order_by(TraktImportBatch.started_at.desc())
+        .limit(50)
+        .all()
+    )
+    return [_batch_to_out(r) for r in rows]
+
+
+@router.post("/admin/trakt/batches/{batch_id}/undo", response_model=TraktUndoOut)
+def trakt_undo_route(
+    batch_id: int,
+    db: Session = Depends(get_db),
+) -> TraktUndoOut:
+    """
+    Reverse all DB changes from a previous import batch.
+
+    Only batches with status='done' can be undone. Reverses merge, replace_placeholder,
+    and new_session actions. Skip actions are noops and require no reversal.
+    """
+    from logsaga.trakt.service import undo_import as _undo
+
+    try:
+        count = _undo(batch_id, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return TraktUndoOut(
+        batch_id=batch_id,
+        undone_count=count,
+        message=f"Undone {count} session change(s).",
+    )

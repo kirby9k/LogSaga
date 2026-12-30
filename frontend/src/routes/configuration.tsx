@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   useAdminConfig,
@@ -7,7 +7,14 @@ import {
   useUpdateConfigTMDB,
   useUpdateConfigMQTT,
   useUpdateConfigApp,
+  useTraktAnalyze,
+  useTraktImport,
+  useTraktBatch,
+  useTraktBatches,
+  useTraktUndo,
   type ConnectionTestResult,
+  type TraktDryRunOut,
+  type TraktBatchOut,
 } from '@/api/queries'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,7 +23,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CheckCircle2, AlertCircle, MinusCircle, RefreshCw, Save, Eye, EyeOff, Info } from 'lucide-react'
+import { CheckCircle2, AlertCircle, MinusCircle, RefreshCw, Save, Eye, EyeOff, Info, Upload } from 'lucide-react'
 
 export const Route = createFileRoute('/configuration')({
   component: ConfigurationPage,
@@ -458,8 +465,286 @@ function ConfigurationPage() {
           </form>
         </CardContent>
       </Card>
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Trakt Import                                                         */}
+      {/* ------------------------------------------------------------------ */}
+      <TraktImportCard />
     </div>
   )
+}
+
+// ---------------------------------------------------------------------------
+// TraktImportCard — Trakt export ZIP analyze + commit + undo
+// ---------------------------------------------------------------------------
+function TraktImportCard() {
+  const analyze = useTraktAnalyze()
+  const traktImport = useTraktImport()
+  const undoMutation = useTraktUndo()
+  const [result, setResult] = useState<TraktDryRunOut | null>(null)
+  const [batchId, setBatchId] = useState<number | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [fileName, setFileName] = useState<string>('')
+
+  // Poll the active batch while pending/running
+  const batchQuery = useTraktBatch(batchId, batchId !== null)
+  const batchStatus = batchQuery.data?.status ?? null
+  const isImporting = batchStatus === 'pending' || batchStatus === 'running'
+
+  // Always load batch history (empty list when nothing imported yet)
+  const batchesQuery = useTraktBatches()
+  const batches = batchesQuery.data ?? []
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    setFileName(f?.name ?? '')
+    setResult(null)
+    analyze.reset()
+    traktImport.reset()
+    setBatchId(null)
+  }
+
+  const handleAnalyze = () => {
+    const f = fileRef.current?.files?.[0]
+    if (!f) return
+    analyze.mutate(f, { onSuccess: setResult })
+  }
+
+  const handleImport = () => {
+    if (!result) return
+    traktImport.mutate(result.upload_id, {
+      onSuccess: (data) => {
+        setBatchId(data.batch_id)
+        batchesQuery.refetch()
+      },
+    })
+  }
+
+  return (
+    <Card className="mb-4">
+      <CardHeader>
+        <CardTitle className="text-sm flex items-center justify-between">
+          Trakt Import
+          <Badge variant="outline" className="text-xs font-normal">Optional</Badge>
+        </CardTitle>
+        <CardDescription className="text-xs">
+          Import your Trakt watch history. Upload your Trakt export ZIP to preview
+          what would be imported before committing.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+
+        {/* File picker + Analyze button */}
+        <div className="flex items-center gap-3">
+          <label
+            htmlFor="trakt-zip"
+            className="flex items-center gap-2 cursor-pointer rounded-md border border-input bg-background px-3 py-1.5 text-xs hover:bg-accent/50 transition-colors shrink-0"
+          >
+            <Upload size={12} />
+            {fileName || 'Choose .zip file'}
+          </label>
+          <input
+            ref={fileRef}
+            id="trakt-zip"
+            type="file"
+            accept=".zip"
+            className="sr-only"
+            onChange={handleFileChange}
+          />
+          <Button
+            size="sm"
+            className="gap-2 shrink-0"
+            onClick={handleAnalyze}
+            disabled={!fileName || analyze.isPending || isImporting}
+          >
+            {analyze.isPending
+              ? <><RefreshCw size={13} className="animate-spin" /> Analyzing…</>
+              : 'Analyze'
+            }
+          </Button>
+        </div>
+
+        {/* Analyze error */}
+        {analyze.isError && (
+          <div className="flex items-start gap-1.5 text-xs text-destructive">
+            <AlertCircle size={12} className="mt-0.5 shrink-0" />
+            {(analyze.error as Error).message}
+          </div>
+        )}
+
+        {/* Dry-run result table */}
+        {result && (
+          <div className="space-y-3">
+            <div className="rounded-md border border-border overflow-hidden">
+              <table className="w-full text-xs">
+                <tbody>
+                  <TraktRow label="Trakt username" value={result.username} />
+                  <TraktRow label="Plays (raw)" value={result.plays_raw_count} />
+                  <TraktRow label="Duplicates removed" value={result.plays_deduplicated_count} />
+                  <TraktRow label="Bulk-cluster plays (date unknown)" value={result.plays_bulk_flagged_count} />
+                  <TraktRowSep />
+                  <TraktRow label="Matched to existing items" value={result.items_matched} highlight />
+                  <TraktRow label="New items (not in library)" value={result.items_unmatched} highlight />
+                  <TraktRowSep />
+                  <TraktRow label="Sessions — already imported" value={result.sessions_skip} />
+                  <TraktRow label="Sessions — would merge" value={result.sessions_merge} />
+                  <TraktRow label="Sessions — replace placeholder" value={result.sessions_replace_placeholder} />
+                  <TraktRow label="Sessions — new" value={result.sessions_new_session} />
+                  <TraktRowSep />
+                  <TraktRow
+                    label="Ratings (movies / episodes / shows)"
+                    value={`${result.movie_ratings_count} / ${result.episode_ratings_count} / ${result.show_ratings_count}`}
+                  />
+                </tbody>
+              </table>
+            </div>
+
+            {/* Import button + status */}
+            <div className="flex items-center gap-3">
+              <Button
+                size="sm"
+                onClick={handleImport}
+                disabled={isImporting || traktImport.isPending || batchStatus === 'done' || batchStatus === 'undone'}
+              >
+                {isImporting
+                  ? <><RefreshCw size={13} className="animate-spin" /> Importing…</>
+                  : 'Import'
+                }
+              </Button>
+
+              {/* Import job status feedback */}
+              {batchQuery.data && (
+                <span className="text-xs">
+                  {batchStatus === 'done' && (
+                    <span className="text-green-500">
+                      Done — {batchQuery.data.sessions_new_session} new,{' '}
+                      {batchQuery.data.sessions_merge} merged,{' '}
+                      {batchQuery.data.sessions_replace_placeholder} replaced,{' '}
+                      {batchQuery.data.sessions_skip} already imported
+                      {batchQuery.data.items_created > 0 && (
+                        <>, {batchQuery.data.items_created} items created from TMDB</>
+                      )}
+                    </span>
+                  )}
+                  {batchStatus === 'failed' && (
+                    <span className="text-destructive">
+                      Import failed: {batchQuery.data.error ?? 'unknown error'}
+                    </span>
+                  )}
+                  {batchStatus === 'undone' && (
+                    <span className="text-muted-foreground">Import undone</span>
+                  )}
+                </span>
+              )}
+
+              {traktImport.isError && (
+                <span className="text-xs text-destructive">
+                  {(traktImport.error as Error).message}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Batch history */}
+        {batches.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-border">
+            <p className="text-xs font-medium text-muted-foreground">Import history</p>
+            <div className="rounded-md border border-border overflow-hidden">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40">
+                    <th className="px-3 py-1.5 text-left font-medium text-muted-foreground">Date</th>
+                    <th className="px-3 py-1.5 text-left font-medium text-muted-foreground">Status</th>
+                    <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">New</th>
+                    <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Merged</th>
+                    <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Replaced</th>
+                    <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Skipped</th>
+                    <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Items</th>
+                    <th className="px-3 py-1.5" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {batches.slice(0, 10).map((b) => (
+                    <TraktBatchRow
+                      key={b.id}
+                      batch={b}
+                      onUndo={() => undoMutation.mutate(b.id)}
+                      undoing={undoMutation.isPending && undoMutation.variables === b.id}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function TraktBatchRow({
+  batch,
+  onUndo,
+  undoing,
+}: {
+  batch: TraktBatchOut
+  onUndo: () => void
+  undoing: boolean
+}) {
+  const statusBadge = {
+    pending: <Badge variant="outline" className="text-xs py-0 px-1.5 text-yellow-500 border-yellow-500/40">pending</Badge>,
+    running: <Badge variant="outline" className="text-xs py-0 px-1.5 text-yellow-500 border-yellow-500/40">running</Badge>,
+    done: <Badge variant="outline" className="text-xs py-0 px-1.5 text-green-500 border-green-500/40">done</Badge>,
+    failed: <Badge variant="outline" className="text-xs py-0 px-1.5 text-destructive border-destructive/40">failed</Badge>,
+    undone: <Badge variant="outline" className="text-xs py-0 px-1.5 text-muted-foreground">undone</Badge>,
+  }[batch.status] ?? <Badge variant="outline" className="text-xs py-0 px-1.5">{batch.status}</Badge>
+
+  const dateStr = new Date(batch.started_at).toLocaleDateString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric',
+  })
+
+  return (
+    <tr className="border-b border-border last:border-0">
+      <td className="px-3 py-1.5 text-muted-foreground whitespace-nowrap">{dateStr}</td>
+      <td className="px-3 py-1.5">{statusBadge}</td>
+      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_new_session}</td>
+      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_merge}</td>
+      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_replace_placeholder}</td>
+      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_skip}</td>
+      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.items_created}</td>
+      <td className="px-3 py-1.5 text-right">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-6 px-2 text-xs"
+          disabled={batch.status !== 'done' || undoing}
+          onClick={onUndo}
+        >
+          {undoing ? <RefreshCw size={11} className="animate-spin" /> : 'Undo'}
+        </Button>
+      </td>
+    </tr>
+  )
+}
+
+function TraktRow({ label, value, highlight = false }: {
+  label: string
+  value: string | number
+  highlight?: boolean
+}) {
+  return (
+    <tr className="border-b border-border last:border-0">
+      <td className="px-3 py-1.5 text-muted-foreground w-2/3">{label}</td>
+      <td className={`px-3 py-1.5 text-right font-mono tabular-nums ${highlight ? 'font-semibold text-foreground' : ''}`}>
+        {value}
+      </td>
+    </tr>
+  )
+}
+
+function TraktRowSep() {
+  return <tr className="border-b border-border/60 bg-muted/20"><td colSpan={2} className="h-px p-0" /></tr>
 }
 
 // ---------------------------------------------------------------------------

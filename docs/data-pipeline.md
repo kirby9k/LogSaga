@@ -252,6 +252,8 @@ Buttons that fire API calls immediately:
 | **Trigger Library Sync** | `POST /api/admin/sync-library` | Runs one full library sync |
 | **Trigger Artwork Fetch** | `POST /api/admin/fetch-artwork` | Fetches missing artwork for all items |
 | **Rebuild Sessions** | `POST /api/admin/rebuild-sessions` | Deletes all sessions, rebuilds from observations |
+| **Import (Trakt)** | `POST /api/admin/trakt/import/{upload_id}` | Starts the background Trakt import job |
+| **Undo (Trakt)** | `POST /api/admin/trakt/batches/{batch_id}/undo` | Rolls back a completed Trakt import |
 
 Settings you can change here (via the config tabs): Kodi DB, JSON-RPC, TMDB, MQTT, App settings.
 Session rules (`MIN_STARTED_SECONDS`, `SESSION_GAP_HOURS`, `WATCHED_PERCENT`, credits windows) are
@@ -345,6 +347,55 @@ New file added to Kodi library (not yet seen by poll loop)
 - Items no longer in Kodi: `kodi_state = removed` (history kept)
 - New items get artwork + cast queued (see above)
 - **Does not change**: `kodi_observation`, `watch_session`, `item_cast`, `artwork`
+
+---
+
+## Full flow: Trakt export import
+
+```
+User downloads Trakt export ZIP from trakt.tv/settings/data
+  │
+  ├─ POST /api/admin/trakt/upload   → stores ZIP in {db_dir}/trakt-imports/{uuid}.zip
+  │
+  ├─ GET /api/admin/trakt/analyze/{upload_id}   (dry-run, no writes)
+  │    ├─ parse_export() → list of TraktPlay dataclasses
+  │    └─ match_plays() → counts: skip / merge / replace_placeholder / new_session / unmatched
+  │
+  ├─ POST /api/admin/trakt/import/{upload_id}   (202 Accepted)
+  │    ├─ Creates TraktImportBatch(status=pending)
+  │    └─ Fires asyncio.to_thread(commit_import, ...) ← background worker thread
+  │
+  └─ commit_import() runs in worker thread
+       ├─ Re-parses ZIP + re-runs matcher (same logic as analyze)
+       │
+       ├─ For each (play, match_kind):
+       │    merge           → set watch_session.trakt_history_id
+       │    replace_placeholder → overwrite source/started_at/completion_reason on session
+       │    new_session     → INSERT WatchSession(source=trakt, completion_reason=trakt)
+       │    skip            → counted only; no DB write
+       │
+       ├─ All changes in a single transaction (atomic)
+       │
+       ├─ TMDB enrichment (if TMDB key set):
+       │    Unmatched plays (no matching MediaItem) → batch TMDB lookup with asyncio.gather
+       │    For each enriched play:
+       │      _find_or_create_movie/show/episode_stub() → MediaItem + KodiShow rows
+       │      _ensure_artwork_stubs() → Artwork rows queued for background download
+       │      new WatchSession created
+       │
+       └─ TraktImportBatch status → "done"; counts written
+            ← UI polling useTraktBatch(batchId) sees status=done
+```
+
+**Undo:** `POST /api/admin/trakt/batches/{batch_id}/undo`
+- For each `TraktImportSession` audit row:
+  - `is_created=True` (new_session) → `DELETE` the `WatchSession`
+  - `merge` → restore `trakt_history_id = NULL`
+  - `replace_placeholder` → restore all original field values
+- Note: MediaItem stubs created during TMDB enrichment are **not** deleted on undo — they
+  are TMDB-only stubs outside Kodi's library, and their persistence allows re-import to match
+  them normally. Delete manually from the DB if needed.
+- `TraktImportBatch.status` → `undone`
 
 ---
 

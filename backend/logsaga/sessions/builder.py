@@ -33,10 +33,12 @@ from logsaga.sessions.rules import (
 
 # Session sources that have no kodi_observation rows and cannot be rebuilt
 # from observations. rebuild_for_item must leave these sessions untouched.
+# trakt sessions are imported once and must survive rebuild-sessions intact.
 NON_REBUILD_SOURCES = (
     SessionSource.manual,
     SessionSource.backfill,
     SessionSource.backfill_prior,
+    SessionSource.trakt,
 )
 
 

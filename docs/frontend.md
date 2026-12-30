@@ -1,6 +1,6 @@
 # Frontend Reference
 
-Updated: 2026-11-20 · React 19 + TypeScript 7 + Vite 8
+Updated: 2026-12-30 · React 19 + TypeScript 7 + Vite 8
 
 ---
 
@@ -154,8 +154,11 @@ frontend/
 - UI: episode list with air dates + "Add to History" per episode
 
 ### `/configuration` — Configuration
-- Data: `useAdminConfig`, `useJobs`, `useArtworkStatus`, `useCastStatus`, `useBackupList`
-- UI: tabbed settings panels (Kodi DB, JSON-RPC, TMDB, MQTT, App, Session Rules); job status cards; backup management; artwork/cast coverage stats
+- Data: `useAdminConfig`, `useJobs`, `useArtworkStatus`, `useCastStatus`, `useBackupList`,
+  `useTraktDryRun`, `useTraktImport`, `useTraktBatch`, `useTraktBatches`, `useTraktUndo`
+- UI: tabbed settings panels (Kodi DB, JSON-RPC, TMDB, MQTT, App, Session Rules); job status
+  cards; backup management; artwork/cast coverage stats; **Trakt Import card** (upload ZIP →
+  analyze → import with live progress polling → batch history with undo)
 
 ### `/settings` — Legacy Status Page
 - Data: `useHealth()` with `refetchInterval: 30_000`
@@ -206,6 +209,8 @@ export const apiClient = createClient<paths>({ baseUrl: '/' })
 | `useJobs()` | GET /api/admin/jobs |
 | `useAdminConfig()` | GET /api/admin/config |
 | `useBackupList()` | GET /api/admin/backup |
+| `useTraktBatch(batchId, enabled)` | GET /api/admin/trakt/batches/{id} — polls every 1 s while pending/running |
+| `useTraktBatches()` | GET /api/admin/trakt/batches |
 
 **Mutation hooks**
 
@@ -227,6 +232,10 @@ export const apiClient = createClient<paths>({ baseUrl: '/' })
 | `useVerifyBackup()` | POST /api/admin/backup/verify |
 | `useRestoreBackup()` | POST /api/admin/backup/restore |
 | `useDeleteBackup()` | DELETE /api/admin/backup/{filename} |
+| `useTraktUpload()` | POST /api/admin/trakt/upload — multipart file upload |
+| `useTraktDryRun()` | GET /api/admin/trakt/analyze/{upload_id} — returns match counts |
+| `useTraktImport()` | POST /api/admin/trakt/import/{upload_id} — starts background job |
+| `useTraktUndo()` | POST /api/admin/trakt/batches/{id}/undo |
 
 ### Regenerating types
 

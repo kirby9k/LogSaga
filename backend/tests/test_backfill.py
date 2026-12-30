@@ -297,3 +297,34 @@ class TestRebuildPreservesNonPollSessions:
         s2 = db_session.query(WatchSession).filter_by(media_item_id=item2.id).all()
         assert len(s1) == 1 and s1[0].source == SessionSource.manual
         assert len(s2) == 1 and s2[0].source == SessionSource.backfill
+
+    def test_trakt_session_survives_rebuild(self, db_session, test_settings):
+        """trakt import sessions have no kodi_observation rows and must survive rebuild."""
+        item = _make_item(db_session)
+        ws = self._make_session(db_session, item, SessionSource.trakt)
+        ws.trakt_history_id = 1234567890
+        ws_id = ws.id
+
+        rebuild_for_item(item.id, db_session, test_settings)
+        db_session.flush()
+
+        sessions = db_session.query(WatchSession).filter_by(media_item_id=item.id).all()
+        assert len(sessions) == 1
+        assert sessions[0].source == SessionSource.trakt
+        assert sessions[0].id == ws_id
+        assert sessions[0].trakt_history_id == 1234567890
+
+    def test_trakt_session_coexists_with_poll_after_rebuild(self, db_session, test_settings):
+        """An item with a trakt session AND poll observations keeps both after rebuild."""
+        item = _make_item(db_session)
+        self._make_session(db_session, item, SessionSource.trakt, started_offset_days=-5)
+        _make_obs(db_session, item, ObservationKind.playcount_up, 0, play_count=1)
+
+        rebuild_for_item(item.id, db_session, test_settings)
+        db_session.flush()
+
+        sessions = db_session.query(WatchSession).filter_by(media_item_id=item.id).all()
+        assert len(sessions) == 2
+        sources = {s.source for s in sessions}
+        assert SessionSource.trakt in sources
+        assert SessionSource.poll in sources

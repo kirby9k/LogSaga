@@ -613,6 +613,67 @@ class PostWatchedOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Trakt export dry-run (POST /api/admin/trakt/analyze)
+# ---------------------------------------------------------------------------
+
+class TraktDryRunOut(BaseModel):
+    """Dry-run summary returned by the Trakt analyze endpoint. No DB writes."""
+    upload_id: str              # UUID for the stored ZIP; Phase 4 uses this to commit
+
+    # Export stats
+    username: str
+    plays_raw_count: int
+    plays_deduplicated_count: int
+    plays_bulk_flagged_count: int
+
+    # Item matching
+    items_matched: int          # plays matched to an existing LogSAGA MediaItem
+    items_unmatched: int        # plays with no match (new items — Phase 5 creates via TMDB)
+
+    # Session matching (for matched items only)
+    sessions_skip: int               # already imported (trakt_history_id already in DB)
+    sessions_merge: int              # would merge into an existing non-placeholder session
+    sessions_replace_placeholder: int  # would replace a backfill_prior placeholder
+    sessions_new_session: int        # would create a brand-new session
+
+    # Rating totals from the export (full diff deferred to Phase 6)
+    movie_ratings_count: int
+    episode_ratings_count: int
+    show_ratings_count: int
+
+
+class TraktImportStartOut(BaseModel):
+    """Returned immediately when an import job is queued (202 Accepted)."""
+    batch_id: int
+    message: str
+
+
+class TraktBatchOut(BaseModel):
+    """State of one Trakt import batch (pending/running/done/failed/undone)."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    upload_id: str
+    status: str           # pending | running | done | failed | undone
+    started_at: UTCDatetime
+    finished_at: Optional[UTCDatetime]
+    error: Optional[str]
+    backup_filename: Optional[str]
+    sessions_skip: int
+    sessions_merge: int
+    sessions_replace_placeholder: int
+    sessions_new_session: int
+    items_created: int
+
+
+class TraktUndoOut(BaseModel):
+    """Returned when an import batch is successfully undone."""
+    batch_id: int
+    undone_count: int
+    message: str
+
+
+# ---------------------------------------------------------------------------
 # Actor TMDB recommendations
 # ---------------------------------------------------------------------------
 class TMDBDiscoveryItem(BaseModel):
