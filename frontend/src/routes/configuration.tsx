@@ -621,6 +621,9 @@ function TraktImportCard() {
                       {batchQuery.data.sessions_merge} merged,{' '}
                       {batchQuery.data.sessions_replace_placeholder} replaced,{' '}
                       {batchQuery.data.sessions_skip} already imported
+                      {batchQuery.data.items_created > 0 && (
+                        <>, {batchQuery.data.items_created} items created from TMDB</>
+                      )}
                     </span>
                   )}
                   {batchStatus === 'failed' && (
@@ -657,6 +660,7 @@ function TraktImportCard() {
                     <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Merged</th>
                     <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Replaced</th>
                     <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Skipped</th>
+                    <th className="px-3 py-1.5 text-right font-medium text-muted-foreground">Items</th>
                     <th className="px-3 py-1.5" />
                   </tr>
                 </thead>
@@ -708,6 +712,7 @@ function TraktBatchRow({
       <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_merge}</td>
       <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_replace_placeholder}</td>
       <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.sessions_skip}</td>
+      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{batch.items_created}</td>
       <td className="px-3 py-1.5 text-right">
         <Button
           size="sm"

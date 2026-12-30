@@ -663,6 +663,7 @@ class TraktBatchOut(BaseModel):
     sessions_merge: int
     sessions_replace_placeholder: int
     sessions_new_session: int
+    items_created: int
 
 
 class TraktUndoOut(BaseModel):

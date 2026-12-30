@@ -1066,6 +1066,7 @@ export interface TraktBatchOut {
   sessions_merge: number
   sessions_replace_placeholder: number
   sessions_new_session: number
+  items_created: number
 }
 
 // ---------------------------------------------------------------------------

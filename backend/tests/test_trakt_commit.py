@@ -16,7 +16,6 @@ import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 import pytest
 from sqlalchemy import create_engine
@@ -34,8 +33,12 @@ from logsaga.models import (
     TraktImportSession,
     WatchSession,
 )
-from logsaga.trakt.service import commit_import, undo_import
-
+from logsaga.trakt.models import TraktPlay
+from logsaga.trakt.service import (
+    _enrich_unmatched_plays,
+    commit_import,
+    undo_import,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -66,7 +69,7 @@ def _now() -> datetime:
     return datetime(2024, 1, 1, 12, 0, 0)
 
 
-def _make_movie(db, tmdb_id: Optional[str] = None, imdb_id: Optional[str] = None) -> MediaItem:
+def _make_movie(db, tmdb_id: str | None = None, imdb_id: str | None = None) -> MediaItem:
     item = MediaItem(
         media_type="movie",
         title="Test Movie",
@@ -81,7 +84,7 @@ def _make_movie(db, tmdb_id: Optional[str] = None, imdb_id: Optional[str] = None
     return item
 
 
-def _make_show(db, tmdb_id: Optional[str] = None) -> KodiShow:
+def _make_show(db, tmdb_id: str | None = None) -> KodiShow:
     show = KodiShow(
         title="Test Show",
         kodi_state=KodiState.unwatched,
@@ -98,10 +101,10 @@ def _make_session(
     db,
     item: MediaItem,
     source: str = "poll",
-    started_at: Optional[datetime] = None,
-    trakt_history_id: Optional[int] = None,
+    started_at: datetime | None = None,
+    trakt_history_id: int | None = None,
     status: str = "completed",
-    completion_reason: Optional[str] = None,
+    completion_reason: str | None = None,
 ) -> WatchSession:
     ws = WatchSession(
         media_item_id=item.id,
@@ -178,7 +181,7 @@ def _stage_zip(engine, plays: list[dict], upload_id: str) -> Path:
     Place a ZIP in the trakt-imports directory the engine would use,
     and return the path.
     """
-    from logsaga.trakt.service import _trakt_imports_dir, _engine_db_path
+    from logsaga.trakt.service import _engine_db_path, _trakt_imports_dir
     db_path = _engine_db_path(engine)
     import_dir = _trakt_imports_dir(db_path)
     zip_path = import_dir / f"{upload_id}.zip"
@@ -215,7 +218,7 @@ class TestCommitNewSession:
 
     def test_audit_row_recorded(self, engine, db):
         """new_session creates a TraktImportSession(is_created=True)."""
-        item = _make_movie(db, tmdb_id="200")
+        _make_movie(db, tmdb_id="200")
         db.commit()
         uid = "uid-audit-new"
         plays = [_movie_entry(2, "2024-03-02T20:00:00.000Z", tmdb_id=200)]
@@ -227,7 +230,7 @@ class TestCommitNewSession:
             rows = db.query(TraktImportSession).filter_by(batch_id=batch.id).all()
             assert len(rows) == 1
             assert rows[0].action == "new_session"
-            assert bool(rows[0].is_created) == True  # SQLite stores as int 1
+            assert bool(rows[0].is_created)  # SQLite stores as int 1
         finally:
             zip_path.unlink(missing_ok=True)
 
@@ -267,7 +270,7 @@ class TestCommitMerge:
             assert len(rows) == 1
             row = rows[0]
             assert row.action == "merge"
-            assert bool(row.is_created) == False  # SQLite stores as int 0
+            assert not bool(row.is_created)  # SQLite stores as int 0
             assert row.orig_trakt_history_id is None
         finally:
             zip_path.unlink(missing_ok=True)
@@ -491,7 +494,7 @@ class TestUndo:
 
     def test_undo_batch_status_undone(self, engine, db):
         """batch.status is set to 'undone' after successful undo."""
-        item = _make_movie(db, tmdb_id="1000")
+        _make_movie(db, tmdb_id="1000")
         db.commit()
         uid = "uid-undo-status"
         plays = [_movie_entry(30, "2024-06-01T18:00:00.000Z", tmdb_id=1000)]
@@ -541,5 +544,270 @@ class TestUndo:
             db.expire_all()
             after = db.get(TraktImportBatch, batch.id)
             assert after.status == "undone"
+        finally:
+            zip_path.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Tests — Phase 5: TMDB enrichment for unmatched plays
+#
+# These tests call _enrich_unmatched_plays() directly with synthetic TMDB data
+# dicts, avoiding real HTTP calls to TMDB.
+# ---------------------------------------------------------------------------
+
+def _synthetic_movie_data(title: str = "New Movie", tmdb_id: int = 500) -> dict:
+    """Minimal TMDB movie detail dict (like what movie_detail() returns)."""
+    return {
+        "id": tmdb_id,
+        "title": title,
+        "overview": "A test movie.",
+        "release_date": "2020-05-01",
+        "runtime": 120,
+        "genres": [{"id": 28, "name": "Action"}],
+        "poster_path": "/poster.jpg",
+        "backdrop_path": "/backdrop.jpg",
+        "imdb_id": "tt9999001",
+        "credits": {
+            "crew": [
+                {"job": "Director", "name": "Test Director"},
+            ]
+        },
+    }
+
+
+def _synthetic_tv_data(title: str = "New Show", tmdb_id: int = 600) -> dict:
+    """Minimal TMDB TV show detail dict."""
+    return {
+        "id": tmdb_id,
+        "name": title,
+        "overview": "A test show.",
+        "first_air_date": "2019-01-01",
+        "status": "Ended",
+        "genres": [{"id": 18, "name": "Drama"}],
+        "poster_path": "/tvposter.jpg",
+        "backdrop_path": "/tvbackdrop.jpg",
+    }
+
+
+def _synthetic_season_data(show_tmdb_id: int, season: int, ep_count: int = 3) -> dict:
+    """Minimal TMDB season detail dict with ep_count episodes."""
+    return {
+        "id": show_tmdb_id * 100 + season,
+        "season_number": season,
+        "episodes": [
+            {
+                "episode_number": ep_num,
+                "name": f"Episode {ep_num}",
+                "overview": f"Overview of episode {ep_num}.",
+                "air_date": f"2019-0{ep_num}-01",
+                "runtime": 45,
+                "still_path": f"/still_s{season}e{ep_num}.jpg",
+            }
+            for ep_num in range(1, ep_count + 1)
+        ],
+    }
+
+
+def _make_unmatched_movie_play(history_id: int, tmdb_id: int = 500) -> TraktPlay:
+    """Build a TraktPlay for an unmatched movie (not in DB)."""
+    return TraktPlay(
+        history_id=history_id,
+        watched_at=datetime(2024, 4, 1, 20, 0, 0),
+        action="scrobble",
+        media_type="movie",
+        movie_tmdb_id=tmdb_id,
+        movie_imdb_id="tt9999001",
+        movie_trakt_id=history_id * 10,
+        movie_slug="new-movie-2020",
+        movie_title="New Movie",
+        movie_year=2020,
+    )
+
+
+def _make_unmatched_episode_play(
+    history_id: int,
+    show_tmdb_id: int = 600,
+    season: int = 1,
+    episode: int = 2,
+) -> TraktPlay:
+    """Build a TraktPlay for an unmatched episode (not in DB)."""
+    return TraktPlay(
+        history_id=history_id,
+        watched_at=datetime(2024, 4, 2, 21, 0, 0),
+        action="scrobble",
+        media_type="episode",
+        show_tmdb_id=show_tmdb_id,
+        show_imdb_id="tt0000600",
+        show_trakt_id=show_tmdb_id * 10,
+        show_slug="new-show",
+        show_title="New Show",
+        show_year=2019,
+        episode_season=season,
+        episode_number=episode,
+        episode_trakt_id=history_id * 100,
+        episode_imdb_id=f"tt000060{season}{episode:02d}",
+    )
+
+
+class TestEnrichUnmatched:
+    """Tests for _enrich_unmatched_plays() — Phase 5 TMDB enrichment."""
+
+    def test_enrich_new_movie_creates_item_and_session(self, db):
+        """A movie play with TMDB data creates a new MediaItem and WatchSession."""
+        play = _make_unmatched_movie_play(history_id=101, tmdb_id=501)
+        movie_data = {501: _synthetic_movie_data("Alpha Movie", tmdb_id=501)}
+        batch = TraktImportBatch(upload_id="x", status="running", started_at=_now())
+        db.add(batch)
+        db.flush()
+
+        counts = {"skip": 0, "merge": 0, "replace_placeholder": 0, "new_session": 0}
+        items_created = _enrich_unmatched_plays(
+            db, [play], movie_data, {}, {}, batch.id, counts
+        )
+
+        assert items_created == 1
+        assert counts["new_session"] == 1
+
+        # MediaItem was created
+        item = db.query(MediaItem).filter_by(media_type="movie", tmdb_id="501").first()
+        assert item is not None
+        assert item.title == "Alpha Movie"
+        assert item.trakt_id == 1010  # history_id * 10
+        assert item.trakt_slug == "new-movie-2020"
+        assert item.imdb_id == "tt9999001"
+        assert item.runtime_s == 7200  # 120 min
+        assert item.kodi_state == KodiState.watched
+
+        # WatchSession was created
+        sessions = db.query(WatchSession).filter_by(media_item_id=item.id).all()
+        assert len(sessions) == 1
+        ws = sessions[0]
+        assert ws.source == SessionSource.trakt
+        assert ws.completion_reason == CompletionReason.trakt
+        assert ws.trakt_history_id == 101
+
+        # Audit row recorded
+        audit = db.query(TraktImportSession).filter_by(batch_id=batch.id).first()
+        assert audit is not None
+        assert audit.action == "new_session"
+        assert bool(audit.is_created) is True
+
+    def test_enrich_movie_no_tmdb_data_skipped(self, db):
+        """If no TMDB data is available for a play, it is silently skipped."""
+        play = _make_unmatched_movie_play(history_id=102, tmdb_id=502)
+        # movie_data is empty — no entry for tmdb_id 502
+        batch = TraktImportBatch(upload_id="x2", status="running", started_at=_now())
+        db.add(batch)
+        db.flush()
+
+        counts = {"skip": 0, "merge": 0, "replace_placeholder": 0, "new_session": 0}
+        items_created = _enrich_unmatched_plays(
+            db, [play], {}, {}, {}, batch.id, counts
+        )
+
+        assert items_created == 0
+        assert counts["new_session"] == 0
+        assert db.query(MediaItem).filter_by(media_type="movie", tmdb_id="502").first() is None
+
+    def test_enrich_new_episode_creates_show_item_session(self, db):
+        """An episode play with TMDB data creates KodiShow + MediaItem + WatchSession."""
+        play = _make_unmatched_episode_play(history_id=103, show_tmdb_id=601, season=1, episode=2)
+        show_data = {601: _synthetic_tv_data("Beta Show", tmdb_id=601)}
+        season_data = {(601, 1): _synthetic_season_data(601, 1, ep_count=3)}
+        batch = TraktImportBatch(upload_id="x3", status="running", started_at=_now())
+        db.add(batch)
+        db.flush()
+
+        counts = {"skip": 0, "merge": 0, "replace_placeholder": 0, "new_session": 0}
+        items_created = _enrich_unmatched_plays(
+            db, [play], {}, show_data, season_data, batch.id, counts
+        )
+
+        assert items_created == 1
+        assert counts["new_session"] == 1
+
+        # KodiShow created
+        show = db.query(KodiShow).filter_by(tmdb_id="601").first()
+        assert show is not None
+        assert show.title == "Beta Show"
+        assert show.trakt_id == 6010
+
+        # MediaItem created
+        item = db.query(MediaItem).filter_by(
+            media_type="episode", tmdb_id="601", season=1, episode=2
+        ).first()
+        assert item is not None
+        assert item.show_id == show.id
+        assert item.imdb_id == play.episode_imdb_id
+
+        # WatchSession
+        ws = db.query(WatchSession).filter_by(media_item_id=item.id).first()
+        assert ws is not None
+        assert ws.trakt_history_id == 103
+
+    def test_enrich_episode_ep_not_in_season_skipped(self, db):
+        """If the episode number is not in the season data, the play is skipped."""
+        # Season data has episodes 1-2 only; play asks for episode 9
+        play = _make_unmatched_episode_play(history_id=104, show_tmdb_id=602, season=1, episode=9)
+        show_data = {602: _synthetic_tv_data("Gamma Show", tmdb_id=602)}
+        season_data = {(602, 1): _synthetic_season_data(602, 1, ep_count=2)}
+        batch = TraktImportBatch(upload_id="x4", status="running", started_at=_now())
+        db.add(batch)
+        db.flush()
+
+        counts = {"skip": 0, "merge": 0, "replace_placeholder": 0, "new_session": 0}
+        items_created = _enrich_unmatched_plays(
+            db, [play], {}, show_data, season_data, batch.id, counts
+        )
+
+        assert items_created == 0
+        assert counts["new_session"] == 0
+
+    def test_enrich_existing_item_not_counted_as_new(self, db):
+        """If the item already exists (previous import), items_created is 0."""
+        # Create the item first
+        existing = MediaItem(
+            media_type="movie",
+            title="Pre-existing",
+            tmdb_id="503",
+            kodi_state=KodiState.unwatched,
+            created_at=_now(),
+            updated_at=_now(),
+        )
+        db.add(existing)
+        db.flush()
+
+        play = _make_unmatched_movie_play(history_id=105, tmdb_id=503)
+        movie_data = {503: _synthetic_movie_data("Pre-existing", tmdb_id=503)}
+        batch = TraktImportBatch(upload_id="x5", status="running", started_at=_now())
+        db.add(batch)
+        db.flush()
+
+        counts = {"skip": 0, "merge": 0, "replace_placeholder": 0, "new_session": 0}
+        items_created = _enrich_unmatched_plays(
+            db, [play], movie_data, {}, {}, batch.id, counts
+        )
+
+        # Session is still created (counts as new_session), but item was not created
+        assert items_created == 0
+        assert counts["new_session"] == 1
+
+    def test_commit_without_tmdb_key_unmatched_not_enriched(self, engine, db):
+        """commit_import without tmdb_api_key leaves unmatched plays unprocessed."""
+        # No MediaItem for tmdb_id=9999 — the play will be unmatched
+        uid = "uid-no-tmdb"
+        plays = [_movie_entry(201, "2024-08-01T18:00:00.000Z", tmdb_id=9999)]
+        zip_path = _stage_zip(engine, plays, uid)
+        try:
+            batch = _make_batch(db, engine, uid)
+            # No tmdb_api_key → enrichment disabled
+            commit_import(batch.id, uid, engine)
+            db.expire_all()
+            updated = db.get(TraktImportBatch, batch.id)
+            assert updated.status == "done"
+            assert updated.sessions_new_session == 0
+            assert updated.items_created == 0
+            # No MediaItem was created
+            assert db.query(MediaItem).filter_by(tmdb_id="9999").first() is None
         finally:
             zip_path.unlink(missing_ok=True)

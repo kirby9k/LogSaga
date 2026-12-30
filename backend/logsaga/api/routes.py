@@ -4437,11 +4437,16 @@ async def trakt_analyze_route(
 # Trakt export — commit + undo
 # ---------------------------------------------------------------------------
 
-async def _commit_batch_bg(engine: object, batch_id: int, upload_id: str) -> None:
+async def _commit_batch_bg(
+    engine: object,
+    batch_id: int,
+    upload_id: str,
+    tmdb_api_key: Optional[str],
+) -> None:
     """Fire-and-forget: run commit_import in a background thread."""
     from logsaga.trakt.service import commit_import as _commit
 
-    await asyncio.to_thread(_commit, batch_id, upload_id, engine)
+    await asyncio.to_thread(_commit, batch_id, upload_id, engine, tmdb_api_key)
 
 
 def _batch_to_out(batch: TraktImportBatch) -> TraktBatchOut:
@@ -4457,6 +4462,7 @@ def _batch_to_out(batch: TraktImportBatch) -> TraktBatchOut:
         sessions_merge=batch.sessions_merge,
         sessions_replace_placeholder=batch.sessions_replace_placeholder,
         sessions_new_session=batch.sessions_new_session,
+        items_created=batch.items_created,
     )
 
 
@@ -4507,7 +4513,10 @@ async def trakt_import_route(
     db.refresh(batch)
     batch_id = batch.id
 
-    asyncio.create_task(_commit_batch_bg(request.app.state.engine, batch_id, upload_id))
+    tmdb_key = cfg.tmdb_api_key.get_secret_value() if cfg.tmdb_api_key else None
+    asyncio.create_task(
+        _commit_batch_bg(request.app.state.engine, batch_id, upload_id, tmdb_key)
+    )
 
     return TraktImportStartOut(batch_id=batch_id, message="Import started")
 

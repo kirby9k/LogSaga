@@ -385,6 +385,7 @@ class TraktImportBatch(Base):
     sessions_merge: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sessions_replace_placeholder: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sessions_new_session: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    items_created: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     affected: Mapped[list["TraktImportSession"]] = relationship(back_populates="batch")
 
