@@ -613,6 +613,36 @@ class PostWatchedOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Trakt export dry-run (POST /api/admin/trakt/analyze)
+# ---------------------------------------------------------------------------
+
+class TraktDryRunOut(BaseModel):
+    """Dry-run summary returned by the Trakt analyze endpoint. No DB writes."""
+    upload_id: str              # UUID for the stored ZIP; Phase 4 uses this to commit
+
+    # Export stats
+    username: str
+    plays_raw_count: int
+    plays_deduplicated_count: int
+    plays_bulk_flagged_count: int
+
+    # Item matching
+    items_matched: int          # plays matched to an existing LogSAGA MediaItem
+    items_unmatched: int        # plays with no match (new items — Phase 5 creates via TMDB)
+
+    # Session matching (for matched items only)
+    sessions_skip: int               # already imported (trakt_history_id already in DB)
+    sessions_merge: int              # would merge into an existing non-placeholder session
+    sessions_replace_placeholder: int  # would replace a backfill_prior placeholder
+    sessions_new_session: int        # would create a brand-new session
+
+    # Rating totals from the export (full diff deferred to Phase 6)
+    movie_ratings_count: int
+    episode_ratings_count: int
+    show_ratings_count: int
+
+
+# ---------------------------------------------------------------------------
 # Actor TMDB recommendations
 # ---------------------------------------------------------------------------
 class TMDBDiscoveryItem(BaseModel):

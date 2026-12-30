@@ -81,6 +81,7 @@ from logsaga.api.schemas import (
     BackupInfoOut,
     BackupListOut,
     RestoreResultOut,
+    TraktDryRunOut,
     VerifyResultOut,
 )
 from logsaga.config import Settings
@@ -4403,3 +4404,26 @@ def delete_backup_route(
         zip_path.unlink()
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to delete backup: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Trakt export — analyze (dry run)
+# ---------------------------------------------------------------------------
+
+@router.post("/admin/trakt/analyze", response_model=TraktDryRunOut)
+async def trakt_analyze_route(
+    file: UploadFile = _File(...),
+    db: Session = Depends(get_db),
+    cfg: Settings = Depends(get_cfg),
+) -> TraktDryRunOut:
+    """
+    Parse a Trakt export ZIP and return a dry-run summary.
+
+    Nothing is written to the LogSAGA database.
+    The ZIP is stored temporarily; use the returned upload_id to commit (Phase 4).
+    """
+    from dataclasses import asdict as _asdict
+    from logsaga.trakt.service import analyze_upload as _analyze_upload
+
+    result = await _analyze_upload(file, db, cfg)
+    return TraktDryRunOut(**_asdict(result))

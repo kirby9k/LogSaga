@@ -144,6 +144,7 @@ class SessionRecord:
     source: str               # "poll" | "backfill" | "backfill_prior" | "manual" | "trakt"
     started_at: datetime      # UTC naive
     trakt_history_id: Optional[int]
+    media_item_id: int = 0    # FK → media_item; 0 when not relevant (pure session tests)
 
 
 # ---------------------------------------------------------------------------
@@ -184,3 +185,35 @@ class RatingMatch:
     would_change: bool          # True if applying this rating changes the stored value
     current_value: Optional[int]  # current LogSAGA userrating (None if not set)
     new_value: int              # Trakt rating (always 1–10)
+
+
+# ---------------------------------------------------------------------------
+# Dry-run result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TraktDryRunResult:
+    """Aggregate counts returned by run_dry_run(). No DB writes are made."""
+
+    upload_id: str              # UUID pointing to the saved ZIP on disk (Phase 4 uses this)
+
+    # Export stats (from TraktExport)
+    username: str
+    plays_raw_count: int
+    plays_deduplicated_count: int
+    plays_bulk_flagged_count: int
+
+    # Item matching
+    items_matched: int          # plays that matched an existing LogSAGA MediaItem
+    items_unmatched: int        # plays with no match (new items — Phase 5 creates via TMDB)
+
+    # Session matching (for matched items only)
+    sessions_skip: int               # already imported (trakt_history_id already in DB)
+    sessions_merge: int              # would merge into an existing non-placeholder session
+    sessions_replace_placeholder: int  # would replace a backfill_prior placeholder
+    sessions_new_session: int        # would create a brand-new session
+
+    # Rating totals from the export (full diff deferred to Phase 6)
+    movie_ratings_count: int
+    episode_ratings_count: int
+    show_ratings_count: int

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   useAdminConfig,
@@ -7,7 +7,9 @@ import {
   useUpdateConfigTMDB,
   useUpdateConfigMQTT,
   useUpdateConfigApp,
+  useTraktAnalyze,
   type ConnectionTestResult,
+  type TraktDryRunOut,
 } from '@/api/queries'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,7 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CheckCircle2, AlertCircle, MinusCircle, RefreshCw, Save, Eye, EyeOff, Info } from 'lucide-react'
+import { CheckCircle2, AlertCircle, MinusCircle, RefreshCw, Save, Eye, EyeOff, Info, Upload } from 'lucide-react'
 
 export const Route = createFileRoute('/configuration')({
   component: ConfigurationPage,
@@ -458,8 +460,147 @@ function ConfigurationPage() {
           </form>
         </CardContent>
       </Card>
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Trakt Import                                                         */}
+      {/* ------------------------------------------------------------------ */}
+      <TraktImportCard />
     </div>
   )
+}
+
+// ---------------------------------------------------------------------------
+// TraktImportCard — Trakt export ZIP analyze (dry run)
+// ---------------------------------------------------------------------------
+function TraktImportCard() {
+  const analyze = useTraktAnalyze()
+  const [result, setResult] = useState<TraktDryRunOut | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [fileName, setFileName] = useState<string>('')
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    setFileName(f?.name ?? '')
+    setResult(null)
+    analyze.reset()
+  }
+
+  const handleAnalyze = () => {
+    const f = fileRef.current?.files?.[0]
+    if (!f) return
+    analyze.mutate(f, { onSuccess: setResult })
+  }
+
+  return (
+    <Card className="mb-4">
+      <CardHeader>
+        <CardTitle className="text-sm flex items-center justify-between">
+          Trakt Import
+          <Badge variant="outline" className="text-xs font-normal">Optional</Badge>
+        </CardTitle>
+        <CardDescription className="text-xs">
+          Import your Trakt watch history. Upload your Trakt export ZIP to preview
+          what would be imported before committing.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+
+        {/* File picker + Analyze button */}
+        <div className="flex items-center gap-3">
+          <label
+            htmlFor="trakt-zip"
+            className="flex items-center gap-2 cursor-pointer rounded-md border border-input bg-background px-3 py-1.5 text-xs hover:bg-accent/50 transition-colors shrink-0"
+          >
+            <Upload size={12} />
+            {fileName || 'Choose .zip file'}
+          </label>
+          <input
+            ref={fileRef}
+            id="trakt-zip"
+            type="file"
+            accept=".zip"
+            className="sr-only"
+            onChange={handleFileChange}
+          />
+          <Button
+            size="sm"
+            className="gap-2 shrink-0"
+            onClick={handleAnalyze}
+            disabled={!fileName || analyze.isPending}
+          >
+            {analyze.isPending
+              ? <><RefreshCw size={13} className="animate-spin" /> Analyzing…</>
+              : 'Analyze'
+            }
+          </Button>
+        </div>
+
+        {/* Error */}
+        {analyze.isError && (
+          <div className="flex items-start gap-1.5 text-xs text-destructive">
+            <AlertCircle size={12} className="mt-0.5 shrink-0" />
+            {(analyze.error as Error).message}
+          </div>
+        )}
+
+        {/* Dry-run result table */}
+        {result && (
+          <div className="space-y-3">
+            <div className="rounded-md border border-border overflow-hidden">
+              <table className="w-full text-xs">
+                <tbody>
+                  <TraktRow label="Trakt username" value={result.username} />
+                  <TraktRow label="Plays (raw)" value={result.plays_raw_count} />
+                  <TraktRow label="Duplicates removed" value={result.plays_deduplicated_count} />
+                  <TraktRow label="Bulk-cluster plays (date unknown)" value={result.plays_bulk_flagged_count} />
+                  <TraktRowSep />
+                  <TraktRow label="Matched to existing items" value={result.items_matched} highlight />
+                  <TraktRow label="New items (not in library)" value={result.items_unmatched} highlight />
+                  <TraktRowSep />
+                  <TraktRow label="Sessions — already imported" value={result.sessions_skip} />
+                  <TraktRow label="Sessions — would merge" value={result.sessions_merge} />
+                  <TraktRow label="Sessions — replace placeholder" value={result.sessions_replace_placeholder} />
+                  <TraktRow label="Sessions — new" value={result.sessions_new_session} />
+                  <TraktRowSep />
+                  <TraktRow
+                    label="Ratings (movies / episodes / shows)"
+                    value={`${result.movie_ratings_count} / ${result.episode_ratings_count} / ${result.show_ratings_count}`}
+                  />
+                </tbody>
+              </table>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button size="sm" disabled title="Import will be enabled in the next phase.">
+                Import
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Import is not yet available — coming in the next phase.
+              </span>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function TraktRow({ label, value, highlight = false }: {
+  label: string
+  value: string | number
+  highlight?: boolean
+}) {
+  return (
+    <tr className="border-b border-border last:border-0">
+      <td className="px-3 py-1.5 text-muted-foreground w-2/3">{label}</td>
+      <td className={`px-3 py-1.5 text-right font-mono tabular-nums ${highlight ? 'font-semibold text-foreground' : ''}`}>
+        {value}
+      </td>
+    </tr>
+  )
+}
+
+function TraktRowSep() {
+  return <tr className="border-b border-border/60 bg-muted/20"><td colSpan={2} className="h-px p-0" /></tr>
 }
 
 // ---------------------------------------------------------------------------

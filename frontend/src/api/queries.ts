@@ -827,6 +827,26 @@ export interface RestoreResultOut {
 export type BackupTarget = { file: File } | { filename: string }
 
 // ---------------------------------------------------------------------------
+// Trakt import types
+// ---------------------------------------------------------------------------
+export interface TraktDryRunOut {
+  upload_id: string
+  username: string
+  plays_raw_count: number
+  plays_deduplicated_count: number
+  plays_bulk_flagged_count: number
+  items_matched: number
+  items_unmatched: number
+  sessions_skip: number
+  sessions_merge: number
+  sessions_replace_placeholder: number
+  sessions_new_session: number
+  movie_ratings_count: number
+  episode_ratings_count: number
+  show_ratings_count: number
+}
+
+// ---------------------------------------------------------------------------
 // Artwork missing / recovery types
 // ---------------------------------------------------------------------------
 export interface ArtworkMissingOut {
@@ -1003,6 +1023,24 @@ export function useRefreshShowCast(showId: number) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QK.showDetail(showId) })
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/trakt/analyze  — parse Trakt export ZIP, return dry-run summary
+// ---------------------------------------------------------------------------
+export function useTraktAnalyze() {
+  return useMutation({
+    mutationFn: async (file: File): Promise<TraktDryRunOut> => {
+      const fd = new FormData()
+      fd.append('file', file)
+      const response = await fetch('/api/admin/trakt/analyze', { method: 'POST', body: fd })
+      if (!response.ok) {
+        const text = await response.text()
+        throw new Error(text || `HTTP ${response.status}`)
+      }
+      return response.json()
     },
   })
 }
