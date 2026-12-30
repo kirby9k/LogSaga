@@ -7,6 +7,13 @@ All notable changes to LogSAGA are documented here.
 ## [Unreleased] — since 1.0.0
 
 ### Added
+- **Trakt import** — upload a Trakt export ZIP, preview match counts (dry-run), then
+  commit as a background job. Matches plays to existing sessions (merge / replace
+  placeholder / new session / skip). Full undo support — restores original field values
+  or deletes created sessions. Progress polling and batch history on the Configuration page.
+- **TMDB enrichment for unmatched Trakt plays** — plays with no matching `MediaItem` are
+  looked up on TMDB; movie and episode stubs are created, artwork rows are queued, and a
+  `WatchSession` is recorded. Items created count shown in batch history.
 - **Home Assistant MQTT** (Phase 6) — 7 sensors + 1 binary sensor via MQTT discovery;
   no HA YAML required. See [docs/home-assistant.md](docs/home-assistant.md).
 - **Global search** (Ctrl+K) — searches local library + TMDB, deduped by TMDB ID.

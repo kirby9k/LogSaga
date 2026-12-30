@@ -1,6 +1,6 @@
 # Backend Reference
 
-Updated: 2026-11-20 · Covers all phases through Phase 8+ (deployed).
+Updated: 2026-12-30 · Covers all phases through Trakt import (feature/trakt-import).
 
 ---
 
@@ -13,7 +13,7 @@ backend/
   alembic.ini             Alembic config (sqlalchemy.url unused — env.py reads env vars)
   logsaga/
     config.py             pydantic-settings — all env vars with defaults
-    models.py             SQLAlchemy 2.x declarative models (12 tables); PRAGMA busy_timeout=30000
+    models.py             SQLAlchemy 2.x declarative models (14 tables); PRAGMA busy_timeout=30000
     main.py               FastAPI app, lifespan, poll loop, library sync loop, MQTT publisher
     cli.py                Typer CLI: doctor, migrate, backfill, backfill-prior-plays,
                           sync, sync-library, enrich-metadata, rebuild-sessions,
@@ -34,14 +34,20 @@ backend/
     library/
       sync.py             Full library sync → kodi_show + media_item (watched + unwatched)
     api/
-      routes.py           FastAPI route handlers (40+ endpoints)
+      routes.py           FastAPI route handlers (45+ endpoints)
       schemas.py          Pydantic response models
       deps.py             FastAPI dependency injection (db session, settings)
+    trakt/
+      parser.py           Parse Trakt export ZIP → TraktPlay dataclass list
+      matcher.py          Match TraktPlay rows to MediaItem rows in SQLite
+      service.py          analyze_upload(), commit_import(), undo_import(),
+                          TMDB enrichment helpers (_find_or_create_*_stub, etc.)
+      models.py           TraktPlay dataclass + TraktExport named tuple
     mqtt/
       publisher.py        Home Assistant MQTT discovery publisher (8 entities)
   migrations/
     env.py                Alembic env — reads LOGSAGA_DB_PATH or LOGSAGA_DB
-    versions/             Migration scripts (0001–0009)
+    versions/             Migration scripts (0001–0012)
   tests/                  run `uv run pytest` to see count
 ```
 
@@ -125,6 +131,8 @@ Stable item identity. One row per unique item observed by the poller or library 
 | hdr_type | TEXT | From streamdetails |
 | audio_channels | INTEGER | From streamdetails |
 | imdb_id / tmdb_id / tvdb_id | VARCHAR(20) | Stable external IDs from Kodi's uniqueid table |
+| trakt_id | INTEGER | Trakt item ID (set during Trakt import or manual add) |
+| trakt_slug | VARCHAR(200) | Trakt URL slug — movies only; episodes use parent show's slug |
 | kodi_file_id | INTEGER | Kodi's idFile (unstable across rebuilds — not used for identity) |
 | kodi_media_id | INTEGER | Kodi's idMovie or idEpisode |
 | kodi_state | ENUM | `watched`, `unwatched`, `in_progress`, `removed` |
@@ -146,6 +154,8 @@ TV show record. Populated by the library sync background task.
 | status | TEXT | Continuing / Ended |
 | genres | TEXT | Slash-separated |
 | tvdb_id / imdb_id / tmdb_id | VARCHAR(20) | |
+| trakt_id | INTEGER | Trakt show ID |
+| trakt_slug | VARCHAR(200) | Trakt show URL slug |
 | kodi_state | ENUM | `watched`, `unwatched`, `in_progress`, `removed` |
 | created_at / updated_at | DATETIME UTC | |
 
@@ -197,12 +207,49 @@ Derived from observations. Can be fully rebuilt with `rebuild-sessions`.
 | runtime_s | INTEGER | Best known runtime at session time |
 | percent | FLOAT | max_position_s / runtime_s × 100 |
 | status | ENUM | `open`, `completed`, `partial`, `ignored` |
-| completion_reason | ENUM | `position`, `kodi_playcount`, `kodi_marked`, `manual` |
-| source | ENUM | `poll` (live), `backfill` (imported), `backfill_prior` (pre-history placeholder), `manual` (added via POST /api/watched) |
+| completion_reason | ENUM | `position`, `kodi_playcount`, `kodi_marked`, `manual`, `trakt` |
+| source | ENUM | `poll` (live), `backfill` (imported), `backfill_prior` (pre-history placeholder), `manual` (added via POST /api/watched), `trakt` (imported from Trakt export) |
+| trakt_history_id | INTEGER | Trakt unique history entry ID; partial unique index prevents duplicate import |
 | device | VARCHAR(100) | Always null — not currently tracked |
 
 `backfill_prior` sessions have `started_at = 1970-01-01` and represent plays that predate
 the backfill (Kodi's `playCount > 1` at backfill time). UI displays "Date unknown".
+
+Trakt sessions may also have `started_at = 1970-01-01` when the play was imported from a
+"bulk cluster" (Trakt marks multiple historical plays with the same timestamp).
+
+### trakt_import_batch
+One row per Trakt import job started from the Configuration page. Added in migration 0011.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| id | INTEGER PK | |
+| upload_id | VARCHAR(36) | Matches the ZIP filename in `trakt-imports/` |
+| status | VARCHAR(20) | `pending` → `running` → `done` \| `failed`; `done` → `undone` |
+| started_at / finished_at | DATETIME UTC | |
+| error | TEXT | Set when status=failed |
+| backup_filename | VARCHAR(200) | Pre-import backup (best-effort) |
+| sessions_skip | INTEGER | Plays already recorded (no action) |
+| sessions_merge | INTEGER | Plays merged into existing sessions (trakt_history_id set) |
+| sessions_replace_placeholder | INTEGER | Placeholder sessions replaced with Trakt data |
+| sessions_new_session | INTEGER | New WatchSession rows created |
+| items_created | INTEGER | New MediaItem stubs created via TMDB enrichment (Phase 5) |
+
+### trakt_import_session
+Audit row per WatchSession affected by an import batch. Used for undo. Added in migration 0011.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| id | INTEGER PK | |
+| batch_id | INTEGER FK | → trakt_import_batch.id |
+| session_id | INTEGER | Logical reference to watch_session.id (no FK — undo deletes the row) |
+| action | VARCHAR(30) | `merge`, `replace_placeholder`, or `new_session` (skips not recorded) |
+| is_created | BOOLEAN | True for new_session rows — undo deletes the session instead of restoring fields |
+| orig_started_at | DATETIME UTC | Saved original field values for undo (null for new_session) |
+| orig_source | VARCHAR(30) | |
+| orig_status | VARCHAR(20) | |
+| orig_completion_reason | VARCHAR(30) | |
+| orig_trakt_history_id | INTEGER | |
 
 ### artwork
 Cached artwork per media item.
@@ -428,6 +475,20 @@ Full interactive spec available at `/api/docs` (Swagger UI) and `/api/redoc`.
 | PUT | `/api/admin/config/mqtt` | Save MQTT settings; restarts MQTT task; tests connectivity |
 | PUT | `/api/admin/config/app` | Save app settings (public URL, log level, timezone) |
 
+**Trakt import**
+
+Upload a Trakt export ZIP, dry-run to see match counts, commit the import, track progress,
+and undo if needed. The import ZIP is uploaded once and re-used by analyze + commit.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/api/admin/trakt/upload` | Upload a Trakt export ZIP. Returns `upload_id` (UUID). Max 50 MB. Stored in `{db_dir}/trakt-imports/`. |
+| GET | `/api/admin/trakt/analyze/{upload_id}` | Dry-run: parse the ZIP, match plays to existing sessions, return aggregate counts. No DB writes. |
+| POST | `/api/admin/trakt/import/{upload_id}` | Start a background import job. Creates a `TraktImportBatch`, returns `batch_id`. Status 202. |
+| GET | `/api/admin/trakt/batches/{batch_id}` | Poll import progress. `status`: `pending` → `running` → `done` \| `failed`. |
+| GET | `/api/admin/trakt/batches` | List all import batches (newest first, limit 50). |
+| POST | `/api/admin/trakt/batches/{batch_id}/undo` | Undo a completed import: delete new sessions, restore modified fields. Status must be `done`. |
+
 **Backups**
 
 | Method | Path | Description |
@@ -576,3 +637,7 @@ Integration tests (require a live MariaDB container via testcontainers) are in `
 | `test_manual.py` | POST /api/watched: MediaItem creation, TMDB-only stubs, dedup, artwork trigger |
 | `test_cast.py` | Cast population, INSERT OR IGNORE dedup, show detail last_session_at, actor detail |
 | `test_actor_detail.py` | GET /api/actors/{id}: filmography grouping, watched/library grids |
+| `test_trakt_parser.py` | Trakt ZIP parsing: movie plays, episode plays, bulk clusters, missing fields |
+| `test_trakt_matcher.py` | Play-to-session matching: merge, replace_placeholder, new_session, skip; episode dedup |
+| `test_trakt_service.py` | analyze_upload(): aggregate counts; upload_id isolation |
+| `test_trakt_commit.py` | commit_import() + undo_import(): all 4 actions; batch status; TMDB enrichment |
