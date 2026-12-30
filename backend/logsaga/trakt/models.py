@@ -10,9 +10,8 @@ Three layers of types:
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -44,28 +43,28 @@ class TraktPlay:
     media_type: str           # "movie" | "episode"
 
     # Movie fields — populated when media_type == "movie"
-    movie_tmdb_id: Optional[int] = None
-    movie_imdb_id: Optional[str] = None
-    movie_trakt_id: Optional[int] = None
-    movie_slug: Optional[str] = None      # Trakt URL slug, e.g. "the-dark-knight-2008"
+    movie_tmdb_id: int | None = None
+    movie_imdb_id: str | None = None
+    movie_trakt_id: int | None = None
+    movie_slug: str | None = None      # Trakt URL slug, e.g. "the-dark-knight-2008"
     movie_title: str = ""
-    movie_year: Optional[int] = None
+    movie_year: int | None = None
 
     # Episode fields — populated when media_type == "episode"
-    episode_tmdb_id: Optional[int] = None
-    episode_imdb_id: Optional[str] = None
-    episode_trakt_id: Optional[int] = None
-    episode_season: Optional[int] = None
-    episode_number: Optional[int] = None
+    episode_tmdb_id: int | None = None
+    episode_imdb_id: str | None = None
+    episode_trakt_id: int | None = None
+    episode_season: int | None = None
+    episode_number: int | None = None
 
     # Show fields — populated when media_type == "episode"
-    show_tmdb_id: Optional[int] = None
-    show_imdb_id: Optional[str] = None
-    show_tvdb_id: Optional[int] = None
-    show_trakt_id: Optional[int] = None
-    show_slug: Optional[str] = None       # Trakt URL slug, e.g. "modern-family"
+    show_tmdb_id: int | None = None
+    show_imdb_id: str | None = None
+    show_tvdb_id: int | None = None
+    show_trakt_id: int | None = None
+    show_slug: str | None = None       # Trakt URL slug, e.g. "modern-family"
     show_title: str = ""
-    show_year: Optional[int] = None
+    show_year: int | None = None
 
     # Set by post-processing — not from raw JSON
     is_bulk_cluster: bool = False
@@ -80,21 +79,21 @@ class TraktRating:
     media_type: str           # "movie" | "episode" | "show"
 
     # Movie
-    movie_tmdb_id: Optional[int] = None
-    movie_trakt_id: Optional[int] = None
-    movie_slug: Optional[str] = None
+    movie_tmdb_id: int | None = None
+    movie_trakt_id: int | None = None
+    movie_slug: str | None = None
 
     # Episode
-    episode_tmdb_id: Optional[int] = None
-    episode_imdb_id: Optional[str] = None
-    episode_trakt_id: Optional[int] = None
-    episode_season: Optional[int] = None
-    episode_number: Optional[int] = None
+    episode_tmdb_id: int | None = None
+    episode_imdb_id: str | None = None
+    episode_trakt_id: int | None = None
+    episode_season: int | None = None
+    episode_number: int | None = None
 
     # Show (present for both show-ratings and episode-ratings)
-    show_tmdb_id: Optional[int] = None
-    show_trakt_id: Optional[int] = None
-    show_slug: Optional[str] = None
+    show_tmdb_id: int | None = None
+    show_trakt_id: int | None = None
+    show_slug: str | None = None
 
 
 @dataclass
@@ -120,21 +119,21 @@ class ItemRecord:
     """Read-only snapshot of one media_item row for matching."""
     id: int
     media_type: str           # "movie" | "episode"
-    imdb_id: Optional[str]
-    tmdb_id: Optional[str]    # NOTE: populated for movies; almost never for episodes
-    trakt_id: Optional[int]
-    season: Optional[int]     # episodes only
-    episode: Optional[int]    # episodes only
-    show_id: Optional[int]    # FK → kodi_show; episodes only
+    imdb_id: str | None
+    tmdb_id: str | None    # NOTE: populated for movies; almost never for episodes
+    trakt_id: int | None
+    season: int | None     # episodes only
+    episode: int | None    # episodes only
+    show_id: int | None    # FK → kodi_show; episodes only
 
 
 @dataclass
 class ShowRecord:
     """Read-only snapshot of one kodi_show row for matching."""
     id: int
-    tmdb_id: Optional[str]
-    imdb_id: Optional[str]
-    trakt_id: Optional[int]
+    tmdb_id: str | None
+    imdb_id: str | None
+    trakt_id: int | None
 
 
 @dataclass
@@ -143,7 +142,7 @@ class SessionRecord:
     id: int
     source: str               # "poll" | "backfill" | "backfill_prior" | "manual" | "trakt"
     started_at: datetime      # UTC naive
-    trakt_history_id: Optional[int]
+    trakt_history_id: int | None
     media_item_id: int = 0    # FK → media_item; 0 when not relevant (pure session tests)
 
 
@@ -151,7 +150,7 @@ class SessionRecord:
 # Match results
 # ---------------------------------------------------------------------------
 
-class ItemMatchMethod(str, enum.Enum):
+class ItemMatchMethod(enum.StrEnum):
     tmdb            = "tmdb"             # matched by tmdb_id (movies and rare episodes)
     imdb            = "imdb"             # matched by imdb_id (movies or episodes)
     trakt           = "trakt"            # matched by trakt_id
@@ -165,7 +164,7 @@ class MatchedItem:
     method: ItemMatchMethod
 
 
-class SessionMatchKind(str, enum.Enum):
+class SessionMatchKind(enum.StrEnum):
     skip                = "skip"               # trakt_history_id already in DB
     merge               = "merge"              # within gap of non-placeholder session
     replace_placeholder = "replace_placeholder"  # within gap only of a backfill_prior session
@@ -175,15 +174,15 @@ class SessionMatchKind(str, enum.Enum):
 @dataclass
 class SessionMatch:
     kind: SessionMatchKind
-    session_id: Optional[int]       # matched session's DB id; None for new_session
-    gap_seconds: Optional[float]    # |play.watched_at - session.started_at| in s; None for placeholder/new
+    session_id: int | None       # matched session's DB id; None for new_session
+    gap_seconds: float | None    # |play.watched_at - session.started_at| in s; None for placeholder/new
 
 
 @dataclass
 class RatingMatch:
     """Result of comparing a TraktRating against the current LogSAGA userrating."""
     would_change: bool          # True if applying this rating changes the stored value
-    current_value: Optional[int]  # current LogSAGA userrating (None if not set)
+    current_value: int | None  # current LogSAGA userrating (None if not set)
     new_value: int              # Trakt rating (always 1–10)
 
 

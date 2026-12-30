@@ -17,9 +17,8 @@ import json
 import tempfile
 import zipfile
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 from logsaga.trakt.models import (
     BULK_CLUSTER_THRESHOLD,
@@ -28,7 +27,6 @@ from logsaga.trakt.models import (
     TraktPlay,
     TraktRating,
 )
-
 
 # ---------------------------------------------------------------------------
 # Timestamp parsing
@@ -43,7 +41,7 @@ def _parse_utc(s: str) -> datetime:
     dt = datetime.fromisoformat(s)
     # fromisoformat on Python 3.11+ returns an aware datetime when Z/+00:00 present
     if dt.tzinfo is not None:
-        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt.astimezone(UTC).replace(tzinfo=None)
     return dt
 
 
@@ -215,7 +213,7 @@ def dedup_plays(plays: list[TraktPlay]) -> tuple[list[TraktPlay], int]:
 
     for group in groups.values():
         group.sort(key=lambda p: p.watched_at)
-        last_kept_at: Optional[datetime] = None
+        last_kept_at: datetime | None = None
         for play in group:
             if last_kept_at is None or (play.watched_at - last_kept_at) > window:
                 kept.append(play)
@@ -270,9 +268,8 @@ def _find_export_root(directory: Path) -> Path:
     if (directory / "user-profile.json").exists():
         return directory
     for child in sorted(directory.iterdir()):
-        if child.is_dir() and child.name.startswith("trakt-export-"):
-            if (child / "user-profile.json").exists():
-                return child
+        if child.is_dir() and child.name.startswith("trakt-export-") and (child / "user-profile.json").exists():
+            return child
     # Fallback: just use the directory as-is
     return directory
 
@@ -361,7 +358,7 @@ def parse_export(path: Path) -> TraktExport:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _to_int(value) -> Optional[int]:
+def _to_int(value) -> int | None:
     if value is None:
         return None
     try:
@@ -370,7 +367,7 @@ def _to_int(value) -> Optional[int]:
         return None
 
 
-def _nonempty(value) -> Optional[str]:
+def _nonempty(value) -> str | None:
     """Return the string value if non-empty, else None."""
     if value is None:
         return None

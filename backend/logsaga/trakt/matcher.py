@@ -18,7 +18,6 @@ match_rating()
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Optional
 
 from logsaga.trakt.models import (
     DEFAULT_SESSION_GAP_HOURS,
@@ -99,7 +98,7 @@ class TraktMatcher:
     # Public API
     # ------------------------------------------------------------------
 
-    def match_item(self, play: TraktPlay) -> Optional[MatchedItem]:
+    def match_item(self, play: TraktPlay) -> MatchedItem | None:
         """Return the best LogSAGA MediaItem match for this TraktPlay, or None."""
         if play.media_type == "movie":
             return self._match_movie(play)
@@ -109,7 +108,7 @@ class TraktMatcher:
     # Internal matchers
     # ------------------------------------------------------------------
 
-    def _match_movie(self, play: TraktPlay) -> Optional[MatchedItem]:
+    def _match_movie(self, play: TraktPlay) -> MatchedItem | None:
         # Step 1 — TMDB id
         if play.movie_tmdb_id is not None:
             tmdb_str = str(play.movie_tmdb_id)
@@ -131,7 +130,7 @@ class TraktMatcher:
 
         return None
 
-    def _match_episode(self, play: TraktPlay) -> Optional[MatchedItem]:
+    def _match_episode(self, play: TraktPlay) -> MatchedItem | None:
         # Step 1 — episode IMDb id
         if play.episode_imdb_id:
             item_id = self._ep_by_imdb.get(play.episode_imdb_id)
@@ -246,12 +245,12 @@ def _closest_within_gap(
     watched_at,
     candidates: list[SessionRecord],
     gap_delta: timedelta,
-) -> tuple[Optional[SessionRecord], Optional[float]]:
+) -> tuple[SessionRecord | None, float | None]:
     """Return (session, gap_seconds) for the candidate closest in time within gap_delta.
 
     Returns (None, None) if no candidate is within the gap.
     """
-    best: Optional[SessionRecord] = None
+    best: SessionRecord | None = None
     best_gap: float = float("inf")
 
     gap_seconds = gap_delta.total_seconds()
@@ -273,7 +272,7 @@ def _closest_within_gap(
 
 def match_rating(
     rating: TraktRating,
-    current_userrating: Optional[int],
+    current_userrating: int | None,
 ) -> RatingMatch:
     """Compare a Trakt rating against the current LogSAGA userrating.
 

@@ -8,13 +8,12 @@ All fixtures are synthetic (no real titles, no real personal history).
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Optional
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from logsaga.models import Base, KodiShow, KodiState, MediaItem, WatchSession, SessionSource
+from logsaga.models import Base, KodiShow, KodiState, MediaItem, WatchSession
 from logsaga.trakt.models import (
     TraktDryRunResult,
     TraktExport,
@@ -22,7 +21,6 @@ from logsaga.trakt.models import (
     TraktRating,
 )
 from logsaga.trakt.service import run_dry_run
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -53,8 +51,8 @@ def _now() -> datetime:
     return datetime(2024, 1, 1, 0, 0, 0)
 
 
-def _make_movie(db, tmdb_id: Optional[str] = None, imdb_id: Optional[str] = None,
-                trakt_id: Optional[int] = None) -> MediaItem:
+def _make_movie(db, tmdb_id: str | None = None, imdb_id: str | None = None,
+                trakt_id: int | None = None) -> MediaItem:
     item = MediaItem(
         media_type="movie",
         title="Test Movie",
@@ -70,7 +68,7 @@ def _make_movie(db, tmdb_id: Optional[str] = None, imdb_id: Optional[str] = None
     return item
 
 
-def _make_show(db, tmdb_id: Optional[str] = None, imdb_id: Optional[str] = None) -> KodiShow:
+def _make_show(db, tmdb_id: str | None = None, imdb_id: str | None = None) -> KodiShow:
     show = KodiShow(
         title="Test Show",
         kodi_state=KodiState.unwatched,
@@ -85,7 +83,7 @@ def _make_show(db, tmdb_id: Optional[str] = None, imdb_id: Optional[str] = None)
 
 
 def _make_episode(db, show_id: int, season: int = 1, episode: int = 1,
-                  imdb_id: Optional[str] = None) -> MediaItem:
+                  imdb_id: str | None = None) -> MediaItem:
     item = MediaItem(
         media_type="episode",
         title="Test Episode",
@@ -104,8 +102,8 @@ def _make_episode(db, show_id: int, season: int = 1, episode: int = 1,
 
 
 def _make_session(db, item: MediaItem, source: str = "poll",
-                  started_at: Optional[datetime] = None,
-                  trakt_history_id: Optional[int] = None) -> WatchSession:
+                  started_at: datetime | None = None,
+                  trakt_history_id: int | None = None) -> WatchSession:
     ws = WatchSession(
         media_item_id=item.id,
         source=source,
@@ -125,7 +123,7 @@ def _make_session(db, item: MediaItem, source: str = "poll",
 # ---------------------------------------------------------------------------
 
 def _movie_play(history_id: int, watched_at: datetime,
-                tmdb_id: Optional[int] = None, imdb_id: Optional[str] = None) -> TraktPlay:
+                tmdb_id: int | None = None, imdb_id: str | None = None) -> TraktPlay:
     return TraktPlay(
         history_id=history_id,
         watched_at=watched_at,
@@ -137,8 +135,8 @@ def _movie_play(history_id: int, watched_at: datetime,
 
 
 def _ep_play(history_id: int, watched_at: datetime,
-             show_tmdb_id: Optional[int] = None,
-             episode_imdb_id: Optional[str] = None,
+             show_tmdb_id: int | None = None,
+             episode_imdb_id: str | None = None,
              season: int = 1, episode: int = 1) -> TraktPlay:
     return TraktPlay(
         history_id=history_id,
@@ -152,7 +150,7 @@ def _ep_play(history_id: int, watched_at: datetime,
     )
 
 
-def _export(plays: list[TraktPlay], ratings: Optional[list[TraktRating]] = None) -> TraktExport:
+def _export(plays: list[TraktPlay], ratings: list[TraktRating] | None = None) -> TraktExport:
     return TraktExport(
         username="testuser",
         plays=plays,
@@ -185,7 +183,7 @@ class TestRunDryRunBasic:
 
     def test_all_matched(self, db):
         """All plays match existing items → items_unmatched == 0."""
-        item = _make_movie(db, tmdb_id="100")
+        _make_movie(db, tmdb_id="100")
         base = datetime(2024, 3, 1, 10, 0)
         plays = [_movie_play(i + 1, base + timedelta(days=i), tmdb_id=100) for i in range(3)]
         result = run_dry_run(_export(plays), db)
@@ -288,7 +286,7 @@ class TestRunDryRunSessionCounts:
     def test_episode_matching_via_show_tmdb(self, db):
         """Episodes matched via show tmdb_id + season + episode."""
         show = _make_show(db, tmdb_id="500")
-        ep = _make_episode(db, show.id, season=1, episode=3)
+        _make_episode(db, show.id, season=1, episode=3)
         play = _ep_play(1, datetime(2024, 1, 1), show_tmdb_id=500, season=1, episode=3)
         result = run_dry_run(_export([play]), db)
         assert result.items_matched == 1

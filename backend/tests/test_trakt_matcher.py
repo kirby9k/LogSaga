@@ -7,7 +7,6 @@ All fixtures are synthetic (no real titles, no real personal history).
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Optional
 
 import pytest
 
@@ -31,16 +30,15 @@ from logsaga.trakt.models import (
     TraktRating,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers — synthetic data builders (no real content)
 # ---------------------------------------------------------------------------
 
 def _item_movie(
     item_id: int,
-    tmdb_id: Optional[str] = None,
-    imdb_id: Optional[str] = None,
-    trakt_id: Optional[int] = None,
+    tmdb_id: str | None = None,
+    imdb_id: str | None = None,
+    trakt_id: int | None = None,
 ) -> ItemRecord:
     return ItemRecord(
         id=item_id,
@@ -56,7 +54,7 @@ def _item_movie(
 
 def _item_episode(
     item_id: int,
-    imdb_id: Optional[str] = None,
+    imdb_id: str | None = None,
     season: int = 1,
     episode: int = 1,
     show_id: int = 10,
@@ -75,9 +73,9 @@ def _item_episode(
 
 def _show(
     show_id: int,
-    tmdb_id: Optional[str] = None,
-    imdb_id: Optional[str] = None,
-    trakt_id: Optional[int] = None,
+    tmdb_id: str | None = None,
+    imdb_id: str | None = None,
+    trakt_id: int | None = None,
 ) -> ShowRecord:
     return ShowRecord(
         id=show_id,
@@ -90,9 +88,9 @@ def _show(
 def _movie_play(
     history_id: int = 1,
     watched_at: datetime = datetime(2024, 1, 1, 12, 0, 0),
-    tmdb_id: Optional[int] = None,
-    imdb_id: Optional[str] = None,
-    trakt_id: Optional[int] = None,
+    tmdb_id: int | None = None,
+    imdb_id: str | None = None,
+    trakt_id: int | None = None,
 ) -> TraktPlay:
     return TraktPlay(
         history_id=history_id,
@@ -108,9 +106,9 @@ def _movie_play(
 def _ep_play(
     history_id: int = 1,
     watched_at: datetime = datetime(2024, 1, 1, 12, 0, 0),
-    episode_imdb_id: Optional[str] = None,
-    show_tmdb_id: Optional[int] = None,
-    show_imdb_id: Optional[str] = None,
+    episode_imdb_id: str | None = None,
+    show_tmdb_id: int | None = None,
+    show_imdb_id: str | None = None,
     season: int = 1,
     episode: int = 1,
 ) -> TraktPlay:
@@ -131,7 +129,7 @@ def _session(
     session_id: int,
     started_at: datetime = datetime(2024, 1, 1, 12, 0, 0),
     source: str = "poll",
-    trakt_history_id: Optional[int] = None,
+    trakt_history_id: int | None = None,
 ) -> SessionRecord:
     return SessionRecord(
         id=session_id,

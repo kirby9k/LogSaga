@@ -14,16 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from logsaga.trakt.models import BULK_CLUSTER_THRESHOLD, DEDUP_WINDOW_MINUTES
+from logsaga.trakt.models import BULK_CLUSTER_THRESHOLD
 from logsaga.trakt.parser import (
+    _parse_utc,
     dedup_plays,
     flag_bulk_clusters,
     parse_export,
     parse_history_entries,
     parse_rating_entries,
-    _parse_utc,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers — synthetic data builders (no real content)
